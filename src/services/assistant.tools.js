@@ -94,8 +94,15 @@ const defs = [
   {
     name: 'list_suppliers',
     risk: 'read',
-    description: 'Catálogo de proveedores por categoría, con contacto, plazos y tarifas.',
-    properties: { query: text('Texto a buscar en nombre, tipo o servicios'), category: text('Categoría (Impresión, Diseño…)') }
+    description: 'Catálogo de proveedores por categoría, con contacto, plazos, tarifas y las ventajas de distribuidor del usuario. La búsqueda ignora acentos y plurales y mira también productos, tarifas, notas, el catálogo leído de su web y pedidos anteriores (query «tarjetas» devuelve quien las vende).',
+    properties: { query: text('Producto, servicio o proveedor a buscar (p. ej. tarjetas, cintas satinadas)'), category: text('Categoría (Impresión, Diseño…)') }
+  },
+  {
+    name: 'sync_supplier_catalog',
+    risk: 'write',
+    description: 'Lee la web pública de un proveedor y actualiza su catálogo (productos, precios visibles y secciones). Solo funciona si la ficha tiene web. No lee precios que requieran login.',
+    properties: { supplier: text('Nombre del proveedor') },
+    required: ['supplier']
   },
   {
     name: 'list_orders',

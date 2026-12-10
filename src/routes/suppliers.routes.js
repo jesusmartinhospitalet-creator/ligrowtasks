@@ -1,5 +1,6 @@
 const express = require('express');
 const supplierService = require('../services/supplier.service');
+const catalogService = require('../services/catalog.service');
 
 const router = express.Router();
 
@@ -9,6 +10,34 @@ router.get('/', async (req, res, next) => {
     res.json({ categories });
   } catch (error) {
     next(error);
+  }
+});
+
+// Catálogo leído de la web de cada proveedor
+const catalogFail = (res, error) => res.status(error.status || 500).json({ error: error.message || 'No se ha podido completar la operación.' });
+
+router.get('/catalog', async (req, res) => {
+  try {
+    res.json(await catalogService.listCatalogItems());
+  } catch (error) {
+    catalogFail(res, error);
+  }
+});
+
+router.post('/:id/catalog/sync', async (req, res) => {
+  try {
+    res.json(await catalogService.syncSupplierCatalog(req.params.id));
+  } catch (error) {
+    catalogFail(res, error);
+  }
+});
+
+router.delete('/:id/catalog', async (req, res) => {
+  try {
+    await catalogService.clearCatalog(req.params.id);
+    res.status(204).end();
+  } catch (error) {
+    catalogFail(res, error);
   }
 });
 

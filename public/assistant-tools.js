@@ -388,17 +388,49 @@
   function listSuppliers(input) {
     const pv = supplierProject();
     if (!pv) return fail('No tienes acceso al espacio de proveedores.');
-    const q = norm(input.query);
     const cat = norm(input.category);
+    // Cada palabra se compara sin acentos y en singular aproximado: «tarjetas» encuentra «Tarjeta de visita»
+    const sing = (w) => (w.length > 3 && /s$/.test(w) ? w.replace(/es$/, (m) => (/[^aeiou]es$/.test(w) ? '' : m)).replace(/s$/, '') : w);
+    const terms = norm(input.query).split(/[^a-z0-9ñ]+/).filter(Boolean).map(sing);
+    const catalog = (window.ligrowCatalogState && window.ligrowCatalogState.byProv) || {};
+    const orders = pv.orders || [];
     const out = [];
     (pv.cats || []).forEach((c) => {
       if (cat && !norm(c.name).includes(cat)) return;
       (c.provs || []).forEach((p) => {
-        if (q && !norm([p.name, p.type, p.productList].join(' ')).includes(q)) return;
-        out.push({ category: c.name, name: p.name, type: p.type, email: p.email || null, phone: p.phone || null, website: p.website || null, payment_terms: p.payment || null, lead_time: p.leadTime || null, products: p.productList || '', rates: p.prices || [] });
+        const web = catalog[p.id] || { products: [], sections: [] };
+        const bought = orders.filter((o) => o.supplierId === p.id || norm(o.supplierName) === norm(p.name)).map((o) => o.concept);
+        if (terms.length) {
+          const text = norm([p.name, p.type, c.name, p.productList, p.highlightNote, (p.prices || []).map((r) => r.prod).join(' '), web.products.map((i) => i.name + ' ' + i.section).join(' '), web.sections.map((i) => i.name).join(' '), bought.join(' ')].join(' '));
+          const ws = text.split(/[^a-z0-9ñ]+/).filter(Boolean).map(sing);
+          if (!terms.every((t) => ws.some((w) => w.startsWith(t)))) return;
+        }
+        const matching = terms.length ? web.products.filter((i) => terms.some((t) => norm(i.name + ' ' + i.section).includes(t))) : web.products;
+        out.push({
+          category: c.name, name: p.name, type: p.type, email: p.email || null, phone: p.phone || null, website: p.website || null,
+          payment_terms: p.payment || null, lead_time: p.leadTime || null, products: p.productList || '', rates: p.prices || [],
+          distributor_advantages: p.highlightNote || null,
+          web_catalog: p.catalogSyncedAt ? { synced_at: p.catalogSyncedAt, products: web.products.length, sections: web.sections.map((i) => i.name).slice(0, 25), matching_products: matching.slice(0, 8).map((i) => ({ name: i.name, price: i.priceText || null, url: i.url || null })) } : null
+        });
       });
     });
     return ok({ categories: (pv.cats || []).map((c) => c.name), total: out.length, suppliers: out.slice(0, 60) });
+  }
+
+  async function syncSupplierCatalog(input) {
+    const pv = supplierProject();
+    if (!pv) return fail('No tienes acceso al espacio de proveedores.');
+    const s = findSupplier(pv, input.supplier);
+    if (!s.ok) return fail(s.error, s.candidates);
+    if (!s.value.p.website) return fail('«' + s.value.p.name + '» no tiene web en su ficha. Añádela con update_supplier o desde Editar y vuelve a intentarlo.');
+    try {
+      const r = await supplierRequest('/' + encodeURIComponent(s.value.p.id) + '/catalog/sync', { method: 'POST', body: '{}' });
+      await loadSupplierDirectory();
+      if (typeof window.spvReload === 'function') await window.spvReload();
+      return ok({ supplier: s.value.p.name, products: r.products, sections: r.sections, status: r.status });
+    } catch (e) {
+      return fail('No se ha podido sincronizar el catálogo: ' + e.message);
+    }
   }
 
   function listOrders(input) {
@@ -1531,6 +1563,7 @@
     },
     list_apps: () => ok({ apps: appsScope().map((a) => ({ name: a.name, description: a.sub || '', connections: (a.conns || []).map((x) => x.name + ' — ' + x.detail) })) }),
     list_suppliers: listSuppliers,
+    sync_supplier_catalog: syncSupplierCatalog,
     list_orders: listOrders,
     read_order_document: readOrderDocument,
     set_order_product: setOrderProduct,

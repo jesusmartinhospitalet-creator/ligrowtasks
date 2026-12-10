@@ -40,6 +40,8 @@ function mapSupplier(row) {
     rates: Array.isArray(row.rates) ? row.rates : [],
     productList: row.product_list || '',
     highlightNote: row.highlight_note || '',
+    catalogSyncedAt: row.catalog_synced_at || null,
+    catalogStatus: row.catalog_status || '',
     position: row.position
   };
 }
