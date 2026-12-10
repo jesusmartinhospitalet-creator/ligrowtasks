@@ -25,6 +25,8 @@ const STATUS = oneOf(
 const CLIENT = text('Cliente (nombre, siglas o id). Por defecto el cliente abierto en pantalla');
 const PAY = oneOf(['Pagado', 'Recibido', 'Pendiente'], 'Estado de pago: Pagado, Recibido (factura recibida, pendiente de pagar) o Pendiente');
 const DELIVERY = oneOf(['Entregado', 'En curso', 'Pendiente'], 'Estado de entrega: Entregado, En curso o Pendiente');
+const LCLIENT = { type: 'string', description: 'Cliente de Ligrow de la barra lateral (nombre) al que se asigna, para ordenar lo que se factura y lo que se compra por cliente. Cadena vacía = quitar la asignación.' };
+const INV_REFS = { type: 'array', items: { type: 'string' }, description: 'Identificadores de archivos adjuntos en el chat (adjunto_1…) que se guardan en la factura (por ejemplo el PDF original de una factura ya emitida)' };
 const REFS = { type: 'array', items: { type: 'string' }, description: 'Identificadores de los archivos adjuntos en el chat (adjunto_1…) que se guardan en el pedido' };
 const money = (description) => ({ type: 'number', description });
 const INVOICE_STATUS = oneOf(['borrador', 'emitida', 'cobrada', 'anulada'], 'Estado: borrador, emitida (enviada al cliente), cobrada o anulada');
@@ -104,6 +106,7 @@ const defs = [
       quarter: num('Trimestre 1-4 (junto con year para un trimestre concreto)'),
       query: text('Texto a buscar en concepto, proveedor o referencia'),
       supplier: text('Proveedor'),
+      client: text('Filtrar por cliente de Ligrow (los pedidos de material comprados para ese cliente); «sin asignar» para los que no tienen'),
       payment_status: PAY,
       delivery_status: DELIVERY
     }
@@ -207,6 +210,7 @@ const defs = [
       payment_status: PAY,
       delivery_status: DELIVERY,
       invoice_number: text('Nº de factura o referencia'),
+      client: LCLIENT,
       notes: text('Notas (incluye aquí el desglose de base, IVA y tipo si lo conoces)'),
       attachment_refs: REFS
     },
@@ -224,6 +228,7 @@ const defs = [
       payment_status: PAY,
       delivery_status: DELIVERY,
       invoice_number: text('Nueva referencia'),
+      client: LCLIENT,
       notes: text('Nuevas notas'),
       attachment_refs: REFS
     },
@@ -310,7 +315,8 @@ const defs = [
       country: text('País (España por defecto)'),
       email: text('Email'),
       phone: text('Teléfono'),
-      notes: text('Notas internas')
+      notes: text('Notas internas'),
+      client: LCLIENT
     },
     required: ['name', 'tax_id', 'address', 'postal_code', 'city']
   },
@@ -329,7 +335,8 @@ const defs = [
       country: text('País'),
       email: text('Email'),
       phone: text('Teléfono'),
-      notes: text('Notas')
+      notes: text('Notas'),
+      client: LCLIENT
     },
     required: ['customer']
   },
@@ -337,7 +344,7 @@ const defs = [
     name: 'list_invoices',
     risk: 'read',
     description: 'Lista las facturas emitidas con su número, cliente, importes y estado. Devuelve además los totales (base, IVA, IRPF, total) y un resumen por trimestre. «Abonadas» = estado cobrada.',
-    properties: { query: text('Texto a buscar en número, cliente o concepto'), customer: text('Cliente'), status: INVOICE_STATUS, year: num('Año (p. ej. 2026)'), quarter: num('Trimestre 1-4 (junto con year). Es el trimestre natural de la fecha de la factura: octubre-diciembre = 4'), from: date('Desde'), to: date('Hasta') }
+    properties: { query: text('Texto a buscar en número, cliente o concepto'), customer: text('Cliente de facturación'), client: text('Cliente de Ligrow al que está asignada la factura; «sin asignar» para las que no tienen'), status: INVOICE_STATUS, year: num('Año (p. ej. 2026)'), quarter: num('Trimestre 1-4 (junto con year). Es el trimestre natural de la fecha de la factura: octubre-diciembre = 4'), from: date('Desde'), to: date('Hasta') }
   },
   { name: 'get_invoice', risk: 'read', description: 'Detalle completo de una factura: líneas, base, IVA, total, vencimiento y estado.', properties: { invoice: text('Número (F-2026-0001) o id') }, required: ['invoice'] },
   {
@@ -355,6 +362,8 @@ const defs = [
       payment_method: text('Forma de pago (por defecto la de los ajustes)'),
       reference: text('Referencia o nº de pedido del cliente'),
       notes: text('Observaciones que salen en la factura'),
+      client: LCLIENT,
+      attachment_refs: INV_REFS,
       status: oneOf(['borrador', 'emitida', 'cobrada'], 'Estado inicial (emitida por defecto)'),
       number: text('SOLO para registrar una factura ya emitida fuera de la app con su número original (p. ej. 104). Debe ser único. Normalmente se omite: el número se asigna solo.')
     },
@@ -376,10 +385,18 @@ const defs = [
       payment_method: text('Forma de pago'),
       reference: text('Referencia del cliente'),
       notes: text('Observaciones'),
+      client: LCLIENT,
+      attachment_refs: INV_REFS,
       status: INVOICE_STATUS,
       paid_date: date('Fecha de cobro (al marcarla como cobrada; por defecto hoy)')
     },
     required: ['invoice']
+  },
+  {
+    name: 'client_overview',
+    risk: 'read',
+    description: 'Resumen por cliente de Ligrow: cuánto se le ha facturado (base, total, cobrado, pendiente) y cuánto se ha comprado en material para él (pedidos a proveedores), con el margen aproximado. Sin `client` devuelve todos los clientes, más lo que está sin asignar. Admite año y trimestre.',
+    properties: { client: text('Cliente de Ligrow (nombre); vacío para todos'), year: num('Año'), quarter: num('Trimestre 1-4 (con year)') }
   },
   { name: 'open_invoice', risk: 'read', description: 'Abre la factura en pantalla con su vista previa, desde donde el usuario puede imprimirla o guardarla como PDF.', properties: { invoice: text('Número o id') }, required: ['invoice'] },
 

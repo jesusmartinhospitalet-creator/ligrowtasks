@@ -689,7 +689,19 @@
     sync();
   }
 
-  window.LigrowAI = { open: () => setOpen(true), close: () => setOpen(false), send, reset, state: A };
+  /** Abre el asistente, adjunta los archivos y envía el mensaje (lo usa, por ejemplo, «Subir factura (PDF)»). */
+  async function ask(text, files) {
+    setOpen(true);
+    A.images = [];
+    await addFiles(Array.from(files || []));
+    const attached = A.images.slice();
+    A.images = [];
+    paintFoot();
+    if (!attached.length && A.error) return;
+    return send(text, attached);
+  }
+
+  window.LigrowAI = { open: () => setOpen(true), close: () => setOpen(false), send, ask, reset, state: A };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

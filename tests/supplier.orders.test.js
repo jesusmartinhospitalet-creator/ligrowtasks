@@ -111,3 +111,16 @@ test('actualizar un pedido con id antiguo lo crea y devuelve el id real', async 
   assert.match(order.id, UUID_RE);
   assert.equal(order.replacesId, 'ord_old_1');
 });
+
+test('el cliente de Ligrow del pedido se guarda como client_id y vuelve como clientId', async () => {
+  const { svc, written } = loadWritable();
+  const order = await svc.createOrder({ supplierName: 'X', concept: 'Y', orderDate: '2026-02-01', totalAmount: 9, clientId: 'cpb' });
+  assert.equal(written[0].client_id, 'cpb');
+  assert.equal(order.clientId, 'cpb');
+});
+
+test('los pedidos leídos de la base de datos traen su clientId', async () => {
+  const svc = loadService({ rows: [{ ...row('real-9', 'Con cliente'), client_id: 'asistec' }, row('real-10', 'Sin cliente')] });
+  const orders = await svc.listOrders();
+  assert.deepEqual(orders.map((o) => o.clientId), ['asistec', '']);
+});

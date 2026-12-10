@@ -102,6 +102,18 @@ create table if not exists invoice_files (
 );
 create index if not exists invoice_files_invoice_idx on invoice_files (invoice_id);
 
+-- Cliente de Ligrow (proyecto de la barra lateral) al que se asigna cada factura, cada cliente de facturación
+-- y cada pedido a proveedor (compras de materiales para ese cliente). Vacío = sin asignar.
+alter table invoices add column if not exists project_id text not null default '';
+alter table invoice_customers add column if not exists project_id text not null default '';
+create index if not exists invoices_project_idx on invoices (project_id);
+do $$ begin
+  if to_regclass('public.supplier_orders') is not null then
+    alter table supplier_orders add column if not exists client_id text not null default '';
+    create index if not exists supplier_orders_client_idx on supplier_orders (client_id);
+  end if;
+end $$;
+
 alter table invoice_settings enable row level security;
 alter table invoice_customers enable row level security;
 alter table invoices enable row level security;

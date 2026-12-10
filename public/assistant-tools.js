@@ -201,6 +201,7 @@
     id: o.id,
     date: o.orderDate,
     supplier: o.supplierName,
+    client: (typeof ligrowClients === 'function' && ligrowClients().find((c) => c.id === o.clientId) || {}).name || null,
     category: o.categoryName || null,
     concept: o.concept,
     amount_eur: Number(o.totalAmount || 0),
@@ -405,6 +406,8 @@
     if (!orders) return fail('No tienes acceso al espacio de proveedores.');
     const q = norm(input.query);
     const sup = norm(input.supplier);
+    const cf = clientFilter(input.client);
+    if (!cf.ok) return fail(cf.error, cf.candidates);
     const year = int(input.year);
     const quarter = int(input.quarter);
     if (quarter !== undefined && (quarter < 1 || quarter > 4)) return fail('El trimestre debe ser 1, 2, 3 o 4.');
@@ -416,6 +419,7 @@
       }
       if (q && !norm([o.concept, o.supplierName, o.invoiceNumber].join(' ')).includes(q)) return false;
       if (sup && !norm(o.supplierName).includes(sup)) return false;
+      if (!cf.test(o.clientId)) return false;
       if (input.payment_status && orderPay(o) !== input.payment_status) return false;
       if (input.delivery_status && orderDel(o) !== input.delivery_status) return false;
       return true;
@@ -821,9 +825,12 @@
     const amount = typeof input.amount === 'number' && Number.isFinite(input.amount) && input.amount >= 0 ? Math.round(input.amount * 100) / 100 : 0;
     const att = filesFromRefs(input.attachment_refs);
     if (att.error) return fail(att.error);
+    const cl = resolveLigrowClient(input.client);
+    if (!cl.ok) return fail(cl.error, cl.candidates);
     const now = new Date().toISOString();
     const order = {
       id: uid('ord_'),
+      clientId: cl.value || '',
       supplierId: s.value.p.id || null,
       supplierName: s.value.p.name,
       categoryName: s.value.c.name,
@@ -876,6 +883,12 @@
     if (input.delivery_status !== undefined) { if (!DELIVERIES.includes(input.delivery_status)) return fail('Estado de entrega no válido. Valores: ' + DELIVERIES.join(', ') + '.'); order.deliveryStatus = input.delivery_status; changes.push('entrega ' + input.delivery_status); }
     if (input.invoice_number !== undefined) { order.invoiceNumber = str(input.invoice_number) || ''; changes.push('referencia'); }
     if (input.notes !== undefined) { order.notes = str(input.notes) || ''; changes.push('notas'); }
+    if (input.client !== undefined) {
+      const cl = resolveLigrowClient(input.client);
+      if (!cl.ok) return fail(cl.error, cl.candidates);
+      order.clientId = cl.value || '';
+      changes.push(cl.value ? 'cliente ' + cl.name : 'sin cliente');
+    }
     if (Array.isArray(input.attachment_refs) && input.attachment_refs.length) {
       const att = filesFromRefs(input.attachment_refs);
       if (att.error) return fail(att.error);
@@ -1076,6 +1089,38 @@
   }
 
   // ── Facturación emitida ─────────────────────────────────────────────────────────────────────────────────
+  // Cliente de Ligrow = proyecto de tipo cliente. '' quita la asignación; undefined no cambia nada.
+  const ligrowClients = () => (typeof DATA !== 'undefined' ? DATA.filter((p) => p.type === 'cliente') : []);
+  function resolveLigrowClient(ref) {
+    if (ref === undefined || ref === null) return { ok: true, value: undefined };
+    const q = norm(ref);
+    if (!q || /^(sin asignar|ninguno|quitar)$/.test(q)) return { ok: true, value: '' };
+    const list = ligrowClients();
+    let hit = list.filter((c) => c.id === ref || norm(c.name) === q);
+    if (hit.length !== 1) hit = list.filter((c) => norm(c.name).includes(q) || norm(c.initials) === q);
+    if (hit.length === 1) return { ok: true, value: hit[0].id, name: hit[0].name };
+    if (hit.length > 1) return { ok: false, error: 'Hay varios clientes que coinciden con «' + ref + '». Pregunta cuál.', candidates: hit.map((c) => c.name) };
+    return { ok: false, error: 'No existe el cliente «' + ref + '» en la app (los clientes son los de la barra lateral).', candidates: list.map((c) => c.name) };
+  }
+  const clientLabel = (id) => { const c = ligrowClients().find((x) => x.id === id); return c ? c.name : null; };
+  const clientFilter = (ref) => {
+    const q = norm(ref);
+    if (!q) return { ok: true, test: () => true };
+    if (/^sin asignar$/.test(q)) return { ok: true, test: (id) => !(id && clientLabel(id)) };
+    const r = resolveLigrowClient(ref);
+    return r.ok ? { ok: true, test: (id) => id === r.value } : r;
+  };
+  /** Sube a una factura los archivos del chat (PDF original…). Devuelve avisos si algo falla. */
+  async function attachToInvoice(invoiceId, refs, kind) {
+    const warnings = [];
+    for (const ref of Array.isArray(refs) ? refs : []) {
+      const a = attachments.get(String(ref));
+      if (!a) { warnings.push('No existe el adjunto «' + ref + '».'); continue; }
+      try { await FI().ops.attachFile(invoiceId, { name: a.name, kind: kind || 'factura', data: dataUrlOf(a) }); } catch (e) { warnings.push('No se pudo adjuntar «' + a.name + '»: ' + e.message); }
+    }
+    return warnings;
+  }
+
   const FI = () => window.LigrowInvoicing;
   const needInvoicing = () => {
     if (!isAdmin()) return fail('Solo los administradores pueden gestionar la facturación.');
@@ -1083,7 +1128,7 @@
     return null;
   };
   const cents = (n) => Math.round(Number(n) * 100) / 100;
-  const customerView = (c) => ({ id: c.id, name: c.name, tax_id: c.taxId, address: c.address, postal_code: c.postalCode, city: c.city, province: c.province || null, country: c.country || null, email: c.email || null, phone: c.phone || null });
+  const customerView = (c) => ({ id: c.id, name: c.name, tax_id: c.taxId, address: c.address, postal_code: c.postalCode, city: c.city, province: c.province || null, country: c.country || null, email: c.email || null, phone: c.phone || null, client: clientLabel(c.projectId) });
   const settingsView = (s) => ({ company_name: s.companyName, tax_id: s.taxId, tax_id_label: s.taxIdLabel, address: s.address, postal_code: s.postalCode, city: s.city, country: s.country, email: s.email, phone: s.phone, website: s.website, iban: s.iban, bank_name: s.bankName, series: s.series, start_number: s.startNumber, default_vat_rate: s.defaultVatRate, default_irpf_rate: s.defaultIrpfRate, payment_days: s.paymentDays, payment_method: s.paymentMethod, footer_note: s.footerNote, invoice_language: s.invoiceLanguage });
   const syncNote = (okSaved) => (okSaved === false ? { warning: 'NO se ha guardado en Supabase: ' + (FI().ops.error() || 'error desconocido') + ' Díselo al usuario; el cambio solo existe en este navegador.' } : {});
 
@@ -1138,7 +1183,9 @@
   async function createCustomer(input) {
     const bad = needInvoicing(); if (bad) return bad;
     await FI().ops.load(true);
-    const data = { name: txt(input.name), taxId: txt(input.tax_id), address: txt(input.address), postalCode: txt(input.postal_code), city: txt(input.city), province: txt(input.province) || '', country: txt(input.country) || 'España', email: txt(input.email) || '', phone: txt(input.phone) || '', notes: txt(input.notes) || '' };
+    const cl = resolveLigrowClient(input.client);
+    if (!cl.ok) return fail(cl.error, cl.candidates);
+    const data = { projectId: cl.value || '', name: txt(input.name), taxId: txt(input.tax_id), address: txt(input.address), postalCode: txt(input.postal_code), city: txt(input.city), province: txt(input.province) || '', country: txt(input.country) || 'España', email: txt(input.email) || '', phone: txt(input.phone) || '', notes: txt(input.notes) || '' };
     const faltan = FI().ops.missingCustomer(data);
     if (faltan.length) return fail('Faltan datos del cliente: ' + faltan.join(', ') + '. Pídeselos al usuario.');
     const dup = FI().INV.customers.find((c) => norm(c.taxId) === norm(data.taxId));
@@ -1159,6 +1206,13 @@
     const snap = FI().ops.snapshot();
     const changes = [];
     for (const [k, prop] of Object.entries(map)) if (input[k] !== undefined) { f.value[prop] = (str(input[k]) || '').trim(); changes.push(prop); }
+    if (input.client !== undefined) {
+      const cl = resolveLigrowClient(input.client);
+      if (!cl.ok) return fail(cl.error, cl.candidates);
+      f.value.projectId = cl.value || '';
+      FI().INV.invoices.forEach((i) => { if (i.customerId === f.value.id && !(i.projectId && clientLabel(i.projectId))) i.projectId = cl.value || ''; });
+      changes.push('cliente de Ligrow');
+    }
     if (!changes.length) return fail('No se ha indicado ningún cambio.');
     const saved = await FI().ops.save();
     render();
@@ -1181,7 +1235,10 @@
     await FI().ops.load();
     const q = norm(input.query);
     const cu = norm(input.customer);
+    const cf = clientFilter(input.client);
+    if (!cf.ok) return fail(cf.error, cf.candidates);
     const rows = FI().INV.invoices.filter((i) => {
+      if (!cf.test(i.projectId)) return false;
       if (input.status && i.status !== input.status) return false;
       if (cu && !norm(i.customer.name + ' ' + i.customer.taxId).includes(cu)) return false;
       if (input.year && String(i.date).slice(0, 4) !== String(input.year)) return false;
@@ -1196,7 +1253,37 @@
     const periods = {};
     live.forEach((i) => { const k = String(i.date).slice(0, 4) + ' T' + (Math.floor((Number(String(i.date).slice(5, 7)) - 1) / 3) + 1); (periods[k] = periods[k] || []).push(i); });
     const by_period = Object.keys(periods).sort().reverse().map((k) => ({ period: k, invoices: periods[k].length, subtotal: sum(periods[k], 'subtotal'), vat: sum(periods[k], 'vatTotal'), irpf: sum(periods[k], 'irpf'), total: sum(periods[k], 'total') }));
-    return ok({ total: rows.length, totals: { subtotal: sum(live, 'subtotal'), vat: sum(live, 'vatTotal'), irpf: sum(live, 'irpf'), total: sum(live, 'total') }, by_period, total_billed: cents(live.reduce((n, i) => n + i.total, 0)), pending_collection: cents(rows.filter((i) => i.status === 'emitida').reduce((n, i) => n + i.total, 0)), invoices: rows.slice(0, 40).map((i) => ({ number: i.number, status: i.status, date: i.date, due_date: i.dueDate, customer: i.customer.name, subtotal: i.subtotal, vat: i.vatTotal, total: i.total })) });
+    return ok({ total: rows.length, totals: { subtotal: sum(live, 'subtotal'), vat: sum(live, 'vatTotal'), irpf: sum(live, 'irpf'), total: sum(live, 'total') }, by_period, total_billed: cents(live.reduce((n, i) => n + i.total, 0)), pending_collection: cents(rows.filter((i) => i.status === 'emitida').reduce((n, i) => n + i.total, 0)), invoices: rows.slice(0, 40).map((i) => ({ number: i.number, status: i.status, date: i.date, due_date: i.dueDate, customer: i.customer.name, client: clientLabel(i.projectId), subtotal: i.subtotal, vat: i.vatTotal, total: i.total })) });
+  }
+
+  async function clientOverview(input) {
+    const cf = clientFilter(input.client);
+    if (!cf.ok) return fail(cf.error, cf.candidates);
+    const year = int(input.year);
+    const quarter = int(input.quarter);
+    if (quarter !== undefined && (quarter < 1 || quarter > 4)) return fail('El trimestre debe ser 1, 2, 3 o 4.');
+    const inPeriod = (iso) => {
+      const m = /^(\d{4})-(\d{2})/.exec(String(iso || ''));
+      if (year === undefined && quarter === undefined) return true;
+      if (!m) return false;
+      return (year === undefined || +m[1] === year) && (quarter === undefined || Math.ceil(+m[2] / 3) === quarter);
+    };
+    let invoices = [];
+    if (!needInvoicing()) { await FI().ops.load(); invoices = FI().INV.invoices.filter((i) => (i.status === 'emitida' || i.status === 'cobrada') && inPeriod(i.date)); }
+    const orders = (ordersAccessible() || []).filter((o) => inPeriod(o.orderDate));
+    const ids = [...ligrowClients().map((c) => c.id), ''];
+    const rows = ids.filter((id) => cf.test(id) || (id === '' && cf.test(''))).map((id) => {
+      const known = id !== '';
+      const inv = invoices.filter((i) => (known ? i.projectId === id : !(i.projectId && clientLabel(i.projectId))));
+      const ord = orders.filter((o) => (known ? o.clientId === id : !(o.clientId && clientLabel(o.clientId))));
+      const sum = (list, k) => cents(list.reduce((n, x) => n + (Number(x[k]) || 0), 0));
+      const billed = sum(inv, 'total');
+      const paid = cents(inv.filter((i) => i.status === 'cobrada').reduce((n, i) => n + i.total, 0));
+      const base = sum(inv, 'subtotal');
+      const spent = sum(ord, 'totalAmount');
+      return { client: known ? clientLabel(id) : 'Sin asignar', invoices: inv.length, billed_total: billed, billed_base: base, collected: paid, pending: cents(billed - paid), purchase_orders: ord.length, purchases_total: spent, approx_margin: cents(base - spent) };
+    }).filter((r) => r.invoices || r.purchase_orders || input.client);
+    return ok({ period: year ? year + (quarter ? ' T' + quarter : '') : 'todo', note: 'Compras = importe de los pedidos a proveedores asignados al cliente; margen aprox. = base facturada − compras.', clients: rows });
   }
 
   async function getInvoice(input) {
@@ -1215,16 +1302,19 @@
     if (faltanEmisor.length) return fail('Faltan datos del emisor para poder facturar: ' + faltanEmisor.join(', ') + '. Pídeselos al usuario y guárdalos con update_invoice_settings.');
     const f = FI().ops.findCustomer(input.customer);
     if (!f.ok) return fail(f.error + ' Pide al usuario sus datos y créalo con create_customer.', f.candidates);
+    const cl = resolveLigrowClient(input.client);
+    if (!cl.ok) return fail(cl.error, cl.candidates);
     let inv;
     try {
-      inv = FI().ops.buildInvoice({ customerObj: f.value, includesVat: input.amounts_include_vat, date: input.date, dueDate: input.due_date, vatRate: input.vat_rate, irpfRate: input.irpf_rate, number: txt(input.number), lines: mapLines(input.lines), paymentMethod: txt(input.payment_method), reference: txt(input.reference), notes: txt(input.notes), status: input.status });
+      inv = FI().ops.buildInvoice({ customerObj: f.value, includesVat: input.amounts_include_vat, date: input.date, dueDate: input.due_date, vatRate: input.vat_rate, irpfRate: input.irpf_rate, number: txt(input.number), lines: mapLines(input.lines), paymentMethod: txt(input.payment_method), reference: txt(input.reference), notes: txt(input.notes), status: input.status, projectId: cl.value });
     } catch (e) {
       return fail(e.message, e.candidates);
     }
     const snap = FI().ops.snapshot();
     const saved = await FI().ops.addInvoice(inv);
+    const attachWarnings = saved === false ? [] : await attachToInvoice(inv.id, input.attachment_refs, 'factura');
     render();
-    return ok(Object.assign(FI().ops.summary(inv), syncNote(saved)), { mutated: true, summary: 'Factura ' + inv.number + ' creada · ' + inv.customer.name + ' · ' + FI().eur(inv.total), undo: inverse(snap, 'crear la factura ' + inv.number) });
+    return ok(Object.assign(FI().ops.summary(inv), syncNote(saved), attachWarnings.length ? { attachment_warnings: attachWarnings } : {}), { mutated: true, summary: 'Factura ' + inv.number + ' creada · ' + inv.customer.name + ' · ' + FI().eur(inv.total), undo: inverse(snap, 'crear la factura ' + inv.number) });
   }
 
   async function updateInvoice(input) {
@@ -1261,6 +1351,12 @@
       } else if (input.vat_rate !== undefined) {
         return fail('Para cambiar el tipo de IVA vuelve a indicar las líneas (lines) con amounts_include_vat.');
       }
+      if (input.client !== undefined) {
+        const cl = resolveLigrowClient(input.client);
+        if (!cl.ok) return fail(cl.error, cl.candidates);
+        inv.projectId = cl.value || '';
+        changes.push(cl.value ? 'cliente de Ligrow ' + cl.name : 'sin cliente de Ligrow');
+      }
       if (input.payment_method !== undefined) { inv.paymentMethod = str(input.payment_method) || ''; changes.push('forma de pago'); }
       if (input.reference !== undefined) { inv.reference = str(input.reference) || ''; changes.push('referencia'); }
       if (input.notes !== undefined) { inv.notes = str(input.notes) || ''; changes.push('observaciones'); }
@@ -1274,12 +1370,15 @@
       await FI().ops.restore(snap);
       return fail(e.message);
     }
-    if (!changes.length) return fail('No se ha indicado ningún cambio.');
+    const hasFiles = Array.isArray(input.attachment_refs) && input.attachment_refs.length;
+    if (!changes.length && !hasFiles) return fail('No se ha indicado ningún cambio.');
     FI().ops.recalc(inv);
     inv.updatedAt = new Date().toISOString();
     const saved = await FI().ops.save();
+    const attachWarnings = hasFiles && saved !== false ? await attachToInvoice(inv.id, input.attachment_refs, 'factura') : [];
+    if (hasFiles) changes.push(input.attachment_refs.length + ' archivo(s)');
     render();
-    return ok(Object.assign(FI().ops.summary(inv), syncNote(saved)), { mutated: true, summary: 'Factura ' + inv.number + ' actualizada (' + changes.join(', ') + ')', undo: inverse(snap, 'actualizar la factura ' + inv.number) });
+    return ok(Object.assign(FI().ops.summary(inv), syncNote(saved), attachWarnings.length ? { attachment_warnings: attachWarnings } : {}), { mutated: true, summary: 'Factura ' + inv.number + ' actualizada (' + changes.join(', ') + ')', undo: inverse(snap, 'actualizar la factura ' + inv.number) });
   }
 
   async function deleteInvoice(input) {
@@ -1442,6 +1541,7 @@
     update_customer: updateCustomer,
     delete_customer: deleteCustomer,
     list_invoices: listInvoices,
+    client_overview: clientOverview,
     get_invoice: getInvoice,
     create_invoice: createInvoice,
     update_invoice: updateInvoice,
