@@ -222,6 +222,22 @@
     return { ok: false, error: 'No encuentro la factura «' + ref + '».', candidates: INV.invoices.slice(0, 8).map((i) => i.number) };
   };
 
+  // «Cliente de Ligrow» = proyecto de tipo cliente de la barra lateral. Cada factura, cliente de facturación y pedido
+  // a proveedor puede asignarse a uno (así se ve por cliente lo que se factura y lo que se compra para él).
+  const clients = () => (typeof DATA !== 'undefined' && Array.isArray(DATA) ? DATA.filter((p) => p.type === 'cliente') : []);
+  const clientById = (id) => clients().find((c) => c.id === id) || null;
+  const clientName = (id) => { const c = clientById(id); return c ? c.name : ''; };
+  const findClient = (ref) => {
+    const q = norm(ref);
+    if (!q) return { ok: false, error: 'Indica el cliente.' };
+    const list = clients();
+    let hit = list.filter((c) => c.id === ref || norm(c.name) === q);
+    if (hit.length === 1) return { ok: true, value: hit[0] };
+    hit = list.filter((c) => norm(c.name).includes(q) || norm(c.initials) === q);
+    if (hit.length === 1) return { ok: true, value: hit[0] };
+    if (hit.length > 1) return { ok: false, error: 'Hay varios clientes que coinciden con «' + ref + '». Pregunta cuál.', candidates: hit.map((c) => c.name) };
+    return { ok: false, error: 'No existe el cliente «' + ref + '» en la app.', candidates: list.map((c) => c.name) };
+  };
   const customerSnapshot = (c) => ({ id: c.id, name: c.name, taxId: c.taxId, address: c.address, postalCode: c.postalCode, city: c.city, province: c.province || '', country: c.country || 'España', email: c.email || '', phone: c.phone || '' });
   const issuerSnapshot = () => ({ companyName: INV.settings.companyName, taxId: INV.settings.taxId, taxIdLabel: INV.settings.taxIdLabel || 'NIF', language: INV.settings.invoiceLanguage || 'ca', address: INV.settings.address, postalCode: INV.settings.postalCode, city: INV.settings.city, country: INV.settings.country, email: INV.settings.email, phone: INV.settings.phone, website: INV.settings.website });
 
@@ -292,6 +308,7 @@
       dueDate: input.dueDate || addDays(date, INV.settings.paymentDays),
       paidDate: status === 'cobrada' ? input.paidDate || todayISO() : '',
       customerId: c.id,
+      projectId: input.projectId !== undefined ? String(input.projectId || '') : (c.projectId || ''),
       customer: customerSnapshot(c),
       issuer: issuerSnapshot(),
       lines,
@@ -319,6 +336,8 @@
     paid_date: inv.paidDate || null,
     customer: inv.customer && inv.customer.name,
     customer_tax_id: inv.customer && inv.customer.taxId,
+    client: clientName(inv.projectId) || null,
+    attachments: INV.files.filter((f) => f.invoiceId === inv.id).map((f) => f.name),
     lines: inv.lines.map((l) => ({ description: l.description, quantity: l.quantity, unit_price_net: l.unitPrice, vat_rate: l.vatRate, net: l.net, vat: l.vat, total: l.total })),
     subtotal: inv.subtotal,
     vat: inv.vatBreakdown.map((b) => ({ rate: b.rate, base: b.base, vat: b.vat })),
@@ -332,6 +351,9 @@
 
   const ops = {
     findCustomer, findInvoice, buildInvoice, summary, recalc, missingIssuer: () => missing(INV.settings, ISSUER_REQUIRED), missingCustomer: (c) => missing(c, CUSTOMER_REQUIRED),
+    findClient, clientName,
+    attachFile: (invoiceId, file) => uploadFileData(invoiceId, file),
+    filesOf: (invoiceId) => INV.files.filter((f) => f.invoiceId === invoiceId),
     snapshot: () => clone(payload()),
     restore: (snap) => { applyPayload(snap); return save(); },
     addInvoice(inv) { INV.invoices.unshift(inv); return save(); },
@@ -486,6 +508,7 @@
     check: '<circle cx="12" cy="12" r="10"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/>',
     clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
     file: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>',
     clip: '<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
     archive: '<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/>'
@@ -513,18 +536,35 @@
   function listTab() {
     const q = norm(S.facSearch);
     const st = S.facStatus || '';
+    const selClient = S.facClient || '';
     const rows = INV.invoices
-      .filter((i) => (!st || i.status === st) && (!q || norm([i.number, i.customer && i.customer.name, i.lines.map((l) => l.description).join(' ')].join(' ')).includes(q)))
+      .filter((i) => (!st || i.status === st) && clientMatch(i, selClient) && (!q || norm([i.number, i.customer && i.customer.name, i.lines.map((l) => l.description).join(' ')].join(' ')).includes(q)))
       .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.number).localeCompare(String(a.number)));
     const body = rows.length
       ? '<div class="inv-table"><div class="inv-row inv-head-row"><div>Nº</div><div>Fecha</div><div>Cliente</div><div>Concepto</div><div class="r">Base</div><div class="r">IVA</div><div class="r">Total</div><div class="c">Estado</div><div class="r">Acciones</div></div>' +
-        rows.map((i) => '<div class="inv-row" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')"><div class="inv-num-c">' + esc(i.number) + '</div><div>' + fmtDate(i.date) + '</div><div class="inv-cust">' + esc(i.customer.name) + '<small>' + esc(i.customer.taxId) + '</small></div><div class="inv-desc">' + esc(i.lines.map((l) => l.description).join(' · ')) + '</div><div class="r">' + eur(i.subtotal) + '</div><div class="r">' + eur(i.vatTotal) + '</div><div class="r inv-total">' + eur(i.total) + '</div><div class="c">' + statusPill(i.status) + '</div><div class="r inv-acts" onclick="event.stopPropagation()"><button class="ord-btn" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')">' + ico(ICO.eye) + 'Ver</button><button class="ord-btn ord-kebab" title="Imprimir / guardar PDF" onclick="LigrowInvoicing.print(\'' + i.id + '\')">' + ico(ICO.print) + '</button></div></div>').join('') + '</div>'
+        rows.map((i) => '<div class="inv-row" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')"><div class="inv-num-c">' + esc(i.number) + '</div><div>' + fmtDate(i.date) + '</div><div class="inv-cust">' + esc(i.customer.name) + '<small>' + esc(i.customer.taxId) + '</small>' + (i.projectId ? clientChip(i.projectId) : '') + '</div><div class="inv-desc">' + esc(i.lines.map((l) => l.description).join(' · ')) + '</div><div class="r">' + eur(i.subtotal) + '</div><div class="r">' + eur(i.vatTotal) + '</div><div class="r inv-total">' + eur(i.total) + '</div><div class="c">' + statusPill(i.status) + '</div><div class="r inv-acts" onclick="event.stopPropagation()"><button class="ord-btn" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')">' + ico(ICO.eye) + 'Ver</button><button class="ord-btn ord-kebab" title="Imprimir / guardar PDF" onclick="LigrowInvoicing.print(\'' + i.id + '\')">' + ico(ICO.print) + '</button></div></div>').join('') + '</div>'
       : '<div class="pedidos-empty"><div class="pedidos-empty-ico">' + ico(ICO.file, 30) + '</div><div class="pedidos-empty-title">' + (INV.invoices.length ? 'No hay facturas con esos filtros' : 'Todavía no hay facturas') + '</div><div class="pedidos-empty-desc">' + (INV.invoices.length ? 'Prueba con otra búsqueda o quita el filtro.' : 'Crea la primera o pídeselo al asistente: «crea una factura de hoy de 100 tarjetas, total 30 €».') + '</div><button class="pedidos-btn-primary" onclick="LigrowInvoicing.ui.edit()">' + ico(ICO.plus) + 'Nueva factura</button></div>';
     return kpis() +
       '<div class="pedidos-toolbar"><div class="ped-search">' + ico(ICO.search) + '<input id="inv-search-in" type="text" placeholder="Buscar por número, cliente o concepto…" value="' + esc(S.facSearch || '') + '" oninput="LigrowInvoicing.ui.search(this)" autocomplete="off"></div>' +
-      '<label class="ped-sel"><b>Estado:</b><select onchange="S.facStatus=this.value;render()"><option value="">Todos</option>' + STATUSES.map((s) => '<option value="' + s + '"' + (st === s ? ' selected' : '') + '>' + STATUS_LABEL[s] + '</option>').join('') + '</select>' + ico(ICO.chev, 16).replace('class="oi"', 'class="oi chev"') + '</label></div>' + body;
+      selBox('Cliente', clientFilterOptions(INV.invoices, selClient), 'S.facClient=this.value;render()') + '<label class="ped-sel"><b>Estado:</b><select onchange="S.facStatus=this.value;render()"><option value="">Todos</option>' + STATUSES.map((s) => '<option value="' + s + '"' + (st === s ? ' selected' : '') + '>' + STATUS_LABEL[s] + '</option>').join('') + '</select>' + ico(ICO.chev, 16).replace('class="oi"', 'class="oi chev"') + '</label></div>' + body;
   }
 
+
+  const projectSelect = (value, name, extra) => '<select class="modal-in" data-f="' + name + '"' + (extra || '') + '><option value="">Sin asignar</option>' + clients().map((c) => '<option value="' + esc(c.id) + '"' + (c.id === value ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('') + '</select>';
+  const clientChip = (id) => {
+    const c = clientById(id);
+    return c ? '<span class="inv-cl" style="--c:' + esc(c.color || '#888') + '"><i>' + esc((c.initials || c.name || '?').slice(0, 3)) + '</i>' + esc(c.name) + '</span>' : '<span class="inv-cl none">Sin cliente asignado</span>';
+  };
+  /** Filtro «Cliente» con solo los clientes que tienen facturas (y «Sin asignar»). */
+  function clientFilterOptions(list, selected) {
+    const counts = {};
+    list.forEach((i) => { const k = i.projectId && clientById(i.projectId) ? i.projectId : '__none'; counts[k] = (counts[k] || 0) + 1; });
+    const opts = clients().filter((c) => counts[c.id]).map((c) => '<option value="' + esc(c.id) + '"' + (selected === c.id ? ' selected' : '') + '>' + esc(c.name) + ' (' + counts[c.id] + ')</option>');
+    if (counts.__none) opts.push('<option value="__none"' + (selected === '__none' ? ' selected' : '') + '>Sin asignar (' + counts.__none + ')</option>');
+    return '<option value="">Todos</option>' + opts.join('');
+  }
+  const clientMatch = (i, sel) => !sel || (sel === '__none' ? !(i.projectId && clientById(i.projectId)) : i.projectId === sel);
+  const selBox = (label, inner, onchange) => '<label class="ped-sel"><b>' + label + ':</b><select onchange="' + onchange + '">' + inner + '</select>' + ico(ICO.chev, 16).replace('class="oi"', 'class="oi chev"') + '</label>';
 
   // ── Archivo: facturas ordenadas por año y trimestre (con totales para la gestoría) ───────────────────────
   const QN = ['1.er trimestre', '2.º trimestre', '3.er trimestre', '4.º trimestre'];
@@ -546,7 +586,8 @@
     const o = opts || {};
     const st = S.facArcStatus || 'cobrada';
     const q = norm(S.facArcSearch);
-    let rows = INV.invoices.filter((i) => arcStatusMatch(i, st) && (!q || norm([i.number, i.customer && i.customer.name, i.customer && i.customer.taxId, i.lines.map((l) => l.description).join(' ')].join(' ')).includes(q)));
+    const selClient = S.facArcClient || '';
+    let rows = INV.invoices.filter((i) => arcStatusMatch(i, st) && clientMatch(i, selClient) && (!q || norm([i.number, i.customer && i.customer.name, i.customer && i.customer.taxId, i.lines.map((l) => l.description).join(' ')].join(' ')).includes(q)));
     const years = {};
     rows.forEach((i) => { const y = yOf(i.date); (years[y] = years[y] || { n: 0, q: {} }).n += 1; years[y].q[qOf(i.date)] = (years[y].q[qOf(i.date)] || 0) + 1; });
     const yearList = Object.keys(years).sort().reverse();
@@ -557,7 +598,7 @@
       if (selQ) rows = rows.filter((i) => qOf(i.date) === selQ);
     }
     rows = rows.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)) || numCmp(a.number, b.number));
-    return { rows, years, yearList, selYear, selQ, st };
+    return { rows, years, yearList, selYear, selQ, st, selClient };
   }
 
   const money = (n) => eur(n).replace(',00', '');
@@ -566,7 +607,7 @@
   function arcRow(i) {
     const n = filesOf(i.id).length;
     const cobro = i.status === 'cobrada' ? (i.paidDate ? 'Cobrada ' + fmtDate(i.paidDate) : 'Cobrada') : null;
-    return '<div class="inv-row" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')"><div class="inv-num-c">' + esc(i.number) + '</div><div>' + fmtDate(i.date) + '</div><div class="inv-cust">' + esc(i.customer.name) + '<small>' + esc(i.customer.taxId) + '</small></div>' +
+    return '<div class="inv-row" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')"><div class="inv-num-c">' + esc(i.number) + '</div><div>' + fmtDate(i.date) + '</div><div class="inv-cust">' + esc(i.customer.name) + '<small>' + esc(i.customer.taxId) + '</small>' + (i.projectId ? clientChip(i.projectId) : '') + '</div>' +
       '<div class="inv-desc">' + esc(i.lines.map((l) => l.description).join(' · ')) + (n ? ' <span class="inv-clip" title="' + n + ' archivo(s) adjunto(s)">' + ico(ICO.clip, 13) + n + '</span>' : '') + '</div>' +
       '<div class="r">' + eur(i.subtotal) + '</div><div class="r">' + eur(i.vatTotal) + '</div><div class="r inv-total">' + eur(i.total) + '</div>' +
       '<div class="c">' + (cobro ? '<span class="inv-paid-d">' + ico(ICO.check, 14) + esc(cobro.replace('Cobrada', '').trim() || 'Cobrada') + '</span>' : statusPill(i.status)) + '</div>' +
@@ -590,6 +631,7 @@
 
     const toolbar = '<div class="pedidos-toolbar"><div class="ped-search">' + ico(ICO.search) + '<input id="inv-arc-search" type="text" placeholder="Buscar por número, cliente, NIF o concepto…" value="' + esc(S.facArcSearch || '') + '" oninput="LigrowInvoicing.ui.arcSearch(this)" autocomplete="off"></div>' +
       sel('Estado', stOpts, 'LigrowInvoicing.ui.arcStatus(this.value)') +
+      sel('Cliente', clientFilterOptions(INV.invoices.filter((i) => arcStatusMatch(i, st)), a.selClient), 'S.facArcClient=this.value;S.facArcYear=\'\';S.facArcQuarter=\'\';render()') +
       sel('Año', yearOpts, 'LigrowInvoicing.ui.arcYear(this.value)') +
       sel('Trimestre', qOpts, 'LigrowInvoicing.ui.arcQuarter(this.value)', selYear ? null : { disabled: true, title: 'Elige primero un año' }) +
       '<button class="pedidos-btn-primary" style="height:42px" onclick="LigrowInvoicing.ui.csv()" title="Descargar estas facturas en CSV (para Excel o tu gestoría)"' + (rows.length ? '' : ' disabled') + '>' + ico(ICO.download) + 'Descargar CSV</button></div>';
@@ -639,8 +681,41 @@
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }
 
+  // ── Por cliente: lo que se factura y lo que se compra para cada cliente de Ligrow ───────────────────────
+  const ordersOf = () => { const pv = typeof DATA !== 'undefined' ? DATA.find((p) => p.type === 'proveedor') : null; return (pv && pv.orders) || []; };
+
+  function byClientTab() {
+    const live = INV.invoices.filter((i) => i.status === 'emitida' || i.status === 'cobrada');
+    const orders = ordersOf();
+    const known = new Set(clients().map((c) => c.id));
+    const card = (c) => {
+      const inv = live.filter((i) => (c ? i.projectId === c.id : !known.has(i.projectId)));
+      const ord = orders.filter((o) => (c ? o.clientId === c.id : !known.has(o.clientId)));
+      const billed = sumOf(inv, 'total');
+      const base = sumOf(inv, 'subtotal');
+      const paid = sumOf(inv.filter((i) => i.status === 'cobrada'), 'total');
+      const pend = r2(billed - paid);
+      const spent = r2(ord.reduce((n, o) => n + (Number(o.totalAmount) || 0), 0));
+      const none = !inv.length && !ord.length;
+      const id = c ? c.id : '__none';
+      return '<div class="inv-cc' + (none ? ' empty' : '') + '"><div class="inv-cc-h">' + (c ? clientChip(c.id) : '<span class="inv-cl none">Sin cliente asignado</span>') + '</div>' +
+        (none ? '<div class="inv-cc-e">' + (c ? 'Todavía sin facturas ni compras.' : 'Todo está asignado. 🎉') + '</div>' :
+          '<div class="inv-cc-g"><div><small>Facturado</small><b>' + money(billed) + '</b><em>' + inv.length + (inv.length === 1 ? ' factura' : ' facturas') + '</em></div><div><small>Cobrado</small><b class="g">' + money(paid) + '</b></div><div><small>Pendiente</small><b' + (pend > 0 ? ' class="a"' : '') + '>' + money(pend) + '</b></div><div><small>Compras de material</small><b>' + money(spent) + '</b><em>' + ord.length + (ord.length === 1 ? ' pedido' : ' pedidos') + '</em></div></div>' +
+          (inv.length && ord.length ? '<div class="inv-cc-m">Margen aprox.: <b>' + money(r2(base - spent)) + '</b> <small>(base facturada − compras)</small></div>' : '')) +
+        '<div class="inv-cc-a">' + (inv.length ? '<button class="ord-btn" onclick="LigrowInvoicing.ui.goInvoices(\'' + id + '\')">' + ico(ICO.file) + 'Facturas</button>' : '') + (ord.length ? '<button class="ord-btn" onclick="LigrowInvoicing.ui.goOrders(\'' + id + '\')">' + ico(ICO.coins) + 'Compras</button>' : '') + '</div></div>';
+    };
+    const withData = clients().map((c) => ({ c, v: sumOf(live.filter((i) => i.projectId === c.id), 'total') + 1e-6 * orders.filter((o) => o.clientId === c.id).length })).sort((a, b) => b.v - a.v).map((x) => x.c);
+    // Clientes de facturación con facturas sin cliente de Ligrow: se asignan de una vez
+    const loose = INV.customers.filter((c) => INV.invoices.some((i) => i.customerId === c.id && !(i.projectId && known.has(i.projectId))));
+    const looseOrders = orders.filter((o) => !(o.clientId && known.has(o.clientId))).length;
+    const assign = loose.length ? '<div class="card inv-assign"><div class="card-head">Facturas sin cliente asignado</div><p>Elige a qué cliente de Ligrow pertenece cada cliente de facturación y se asignarán todas sus facturas a la vez.</p>' +
+      loose.map((c) => '<div class="inv-assign-r"><div class="inv-cust">' + esc(c.name) + '<small>' + INV.invoices.filter((i) => i.customerId === c.id && !(i.projectId && known.has(i.projectId))).length + ' facturas sin asignar</small></div><select class="modal-in" onchange="LigrowInvoicing.ui.assignCustomer(\'' + c.id + '\',this.value)"><option value="">Asignar a…</option>' + clients().map((k) => '<option value="' + esc(k.id) + '">' + esc(k.name) + '</option>').join('') + '</select></div>').join('') + '</div>' : '';
+    return '<p class="inv-bc-note">Cada factura y cada compra de material se puede asignar a un cliente de Ligrow. Aquí ves de un vistazo lo que facturas y lo que compras para cada uno.' + (looseOrders ? ' <b>' + looseOrders + ' pedido(s)</b> a proveedores sin cliente.' : '') + '</p>' + assign +
+      '<div class="inv-cc-grid">' + withData.map(card).join('') + card(null) + '</div>';
+  }
+
   function customersTab() {
-    const rows = INV.customers.map((c) => '<div class="inv-row cus" onclick="LigrowInvoicing.ui.customer(\'' + c.id + '\')"><div class="inv-cust">' + esc(c.name) + '<small>' + esc(c.taxId) + '</small></div><div>' + esc([c.address, c.postalCode, c.city].filter(Boolean).join(', ')) + '</div><div>' + esc(c.email || '') + '</div><div>' + INV.invoices.filter((i) => i.customerId === c.id).length + ' facturas</div><div class="r" onclick="event.stopPropagation()"><button class="ord-btn" onclick="LigrowInvoicing.ui.customer(\'' + c.id + '\')">' + ico(ICO.edit) + 'Editar</button></div></div>').join('');
+    const rows = INV.customers.map((c) => '<div class="inv-row cus" onclick="LigrowInvoicing.ui.customer(\'' + c.id + '\')"><div class="inv-cust">' + esc(c.name) + '<small>' + esc(c.taxId) + '</small></div><div>' + esc([c.address, c.postalCode, c.city].filter(Boolean).join(', ')) + (c.projectId ? '<br>' + clientChip(c.projectId) : '') + '</div><div>' + esc(c.email || '') + '</div><div>' + INV.invoices.filter((i) => i.customerId === c.id).length + ' facturas</div><div class="r" onclick="event.stopPropagation()"><button class="ord-btn" onclick="LigrowInvoicing.ui.customer(\'' + c.id + '\')">' + ico(ICO.edit) + 'Editar</button></div></div>').join('');
     return '<div class="pedidos-toolbar"><div style="flex:1;font-size:13px;color:var(--text-2)">Personas y empresas a las que facturas. Sus datos fiscales salen en cada factura.</div><button class="pedidos-btn-primary" onclick="LigrowInvoicing.ui.customer()">' + ico(ICO.plus) + 'Nuevo cliente</button></div>' +
       (INV.customers.length ? '<div class="inv-table"><div class="inv-row cus inv-head-row"><div>Cliente</div><div>Dirección</div><div>Email</div><div>Facturas</div><div class="r">Acciones</div></div>' + rows + '</div>' : '<div class="pedidos-empty"><div class="pedidos-empty-title">Aún no hay clientes de facturación</div><div class="pedidos-empty-desc">Se crean al facturar (el asistente te pedirá los datos) o con el botón «Nuevo cliente».</div></div>');
   }
@@ -689,7 +764,7 @@
     if (!box) return;
     if (!d.ok) { box.innerHTML = '<div class="inv-banner err">' + esc(d.message) + '</div>'; return; }
     const t = d.data.tables || {};
-    const names = { invoice_settings: 'Ajustes del emisor', invoice_customers: 'Clientes de facturación', invoices: 'Facturas', invoice_files: 'Archivos adjuntos' };
+    const names = { invoice_settings: 'Ajustes del emisor', invoice_customers: 'Clientes de facturación', invoices: 'Facturas', invoice_files: 'Archivos adjuntos', 'invoices.project_id': 'Cliente de Ligrow en facturas', 'invoice_customers.project_id': 'Cliente de Ligrow en clientes de facturación', 'supplier_orders.client_id': 'Cliente en pedidos a proveedores' };
     const rows = Object.keys(t).map((k) => '<div class="inv-diag-r ' + (t[k].ok ? 'ok' : 'bad') + '"><span>' + (t[k].ok ? '✓' : '✗') + '</span><div><b>' + esc(names[k] || k) + '</b> <code>' + k + '</code><small>' + (t[k].ok ? t[k].rows + ' registro(s)' : esc(t[k].error)) + '</small></div></div>').join('');
     box.innerHTML = '<div class="inv-diag">' + rows + '</div>' +
       (d.data.ok ? '<p class="inv-diag-ok">Todas las tablas responden correctamente. Si algo no se guarda, ciérralo y vuelve a intentarlo; si sigue fallando, copia el mensaje rojo y envíamelo.</p>'
@@ -704,9 +779,9 @@
     if (!isAdmin()) return '<div class="mn"><div class="ct"><p style="color:var(--text-3)">No tienes acceso a la facturación.</p></div></div>';
     const tab = S.facTab || 'facturas';
     return '<div class="mn"><div class="tb"><div class="tb-row1"><div style="flex:1"><div class="proj-title-row"><h1 class="proj-title">Facturas</h1><span class="type-pill">Facturación</span></div><div class="proj-sub-text">Emite, archiva y descarga tus facturas · ' + syncBadge() + '</div></div>' +
-      '<div class="tb-actions-group"><button type="button" class="tb-btn-pri" onclick="LigrowInvoicing.ui.edit()">' + ico(ICO.plus) + 'Nueva factura</button></div></div>' +
-      '<div class="tb-tabs-bar"><div class="tabs">' + tabBtn('facturas', 'Facturas', INV.invoices.length) + tabBtn('archivo', 'Archivo', INV.invoices.filter((i) => i.status === 'cobrada').length) + tabBtn('clientes', 'Clientes', INV.customers.length) + tabBtn('ajustes', 'Ajustes') + '</div></div></div>' +
-      '<div class="ct"><div class="pedidos-layout">' + storageBanner() + (tab === 'clientes' ? customersTab() : tab === 'ajustes' ? settingsTab() : tab === 'archivo' ? archiveTab() : listTab()) + '</div></div></div>';
+      '<div class="tb-actions-group"><button type="button" class="tb-btn-sec" onclick="LigrowInvoicing.ui.uploadForAI()" title="Sube el PDF de una factura que ya emitiste y el asistente la lee y la registra">' + ico(ICO.upload) + 'Subir factura (PDF)</button><button type="button" class="tb-btn-pri" onclick="LigrowInvoicing.ui.edit()">' + ico(ICO.plus) + 'Nueva factura</button></div></div>' +
+      '<div class="tb-tabs-bar"><div class="tabs">' + tabBtn('facturas', 'Facturas', INV.invoices.length) + tabBtn('archivo', 'Archivo', INV.invoices.filter((i) => i.status === 'cobrada').length) + tabBtn('porcliente', 'Por cliente') + tabBtn('clientes', 'Datos de clientes', INV.customers.length) + tabBtn('ajustes', 'Ajustes') + '</div></div></div>' +
+      '<div class="ct"><div class="pedidos-layout">' + storageBanner() + (tab === 'clientes' ? customersTab() : tab === 'ajustes' ? settingsTab() : tab === 'archivo' ? archiveTab() : tab === 'porcliente' ? byClientTab() : listTab()) + '</div></div></div>';
   }
 
   // ── Vista previa ──────────────────────────────────────────────────────────────────────────────────
@@ -738,6 +813,23 @@
 
   const readDataUrl = (file) => new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.onerror = () => reject(new Error('No se ha podido leer el archivo.')); r.readAsDataURL(file); });
 
+  /** Sube un archivo a una factura (esperando antes a que la factura esté guardada). Devuelve los datos del archivo. */
+  async function uploadFileData(invoiceId, file) {
+    const inv = INV.invoices.find((x) => x.id === invoiceId);
+    await saveChain.catch(() => false);
+    if (inv && synced.invoices.get(inv.id) !== sig(inv)) await flush();
+    const fid = uid('fil_');
+    const r = await call('PUT', '/invoices/' + encodeURIComponent(invoiceId) + '/files/' + encodeURIComponent(fid), { name: file.name, kind: file.kind || 'otro', data: file.data });
+    if (!r.ok) throw new Error(r.message);
+    INV.files.push(r.data.file);
+    return r.data.file;
+  }
+
+  const checkUpload = (file) => {
+    if (file.size > 3 * 1024 * 1024) throw new Error('El archivo pesa más de 3 MB. Comprímelo y vuelve a intentarlo.');
+    if (!/^(application\/pdf|image\/(jpeg|png|webp))$/.test(file.type)) throw new Error('Solo se admiten PDF o imágenes (JPG, PNG, WebP).');
+  };
+
   async function attachFile(invoiceId, kind) {
     const input = document.createElement('input');
     input.type = 'file';
@@ -746,17 +838,9 @@
       const file = input.files && input.files[0];
       if (!file) return;
       try {
-        if (file.size > 3 * 1024 * 1024) throw new Error('El archivo pesa más de 3 MB. Comprímelo y vuelve a intentarlo.');
-        if (!/^(application\/pdf|image\/(jpeg|png|webp))$/.test(file.type)) throw new Error('Solo se admiten PDF o imágenes (JPG, PNG, WebP).');
+        checkUpload(file);
         const data = await readDataUrl(file);
-        const inv = INV.invoices.find((x) => x.id === invoiceId);
-        // La factura tiene que estar ya en Supabase antes de colgarle un archivo.
-        await saveChain.catch(() => false);
-        if (inv && synced.invoices.get(inv.id) !== sig(inv)) await flush();
-        const fid = uid('fil_');
-        const r = await call('PUT', '/invoices/' + encodeURIComponent(invoiceId) + '/files/' + encodeURIComponent(fid), { name: file.name, kind, data });
-        if (!r.ok) throw new Error(r.message);
-        INV.files.push(r.data.file);
+        await uploadFileData(invoiceId, { name: file.name, kind, data });
         viewModal(invoiceId);
         render();
       } catch (e) { alert('No se ha podido adjuntar: ' + e.message); }
@@ -783,11 +867,13 @@
     const t = computeTotals(d.lines, d.irpfRate);
     return '<div class="inv-bar"><div><div class="inv-bar-t">' + (d.id ? 'Editar ' + esc(d.number) : 'Nueva factura') + '</div><div class="inv-bar-s">Los importes se calculan solos</div></div><div class="inv-bar-a"><button class="inv-x" onclick="LigrowInvoicing.ui.close()" aria-label="Cerrar">×</button></div></div>' +
       '<div class="inv-scroll inv-form" id="inv-form">' +
-      '<div class="inv-grid"><div class="modal-field"><div class="modal-lbl">Cliente *</div><select class="modal-in" data-f="customerId"><option value="">Selecciona…</option>' + INV.customers.map((c) => '<option value="' + c.id + '"' + (d.customerId === c.id ? ' selected' : '') + '>' + esc(c.name) + ' (' + esc(c.taxId) + ')</option>').join('') + '</select><button class="inv-link" onclick="LigrowInvoicing.ui.newCustomerFromEditor()">+ Nuevo cliente</button></div>' +
+      '<div class="inv-grid"><div class="modal-field"><div class="modal-lbl">Cliente *</div><select class="modal-in" data-f="customerId" onchange="LigrowInvoicing.ui.pickCustomer(this.value)"><option value="">Selecciona…</option>' + INV.customers.map((c) => '<option value="' + c.id + '"' + (d.customerId === c.id ? ' selected' : '') + '>' + esc(c.name) + ' (' + esc(c.taxId) + ')</option>').join('') + '</select><button class="inv-link" onclick="LigrowInvoicing.ui.newCustomerFromEditor()">+ Nuevo cliente</button></div>' +
+      '<div class="modal-field"><div class="modal-lbl">Cliente de Ligrow</div>' + projectSelect(d.projectId || '', 'projectId') + '</div>' +
       field('Fecha *', 'date', d.date, 'type="date"') + field('Vencimiento', 'dueDate', d.dueDate, 'type="date"') + field('Forma de pago', 'paymentMethod', d.paymentMethod) + field('IVA general (%)', 'vatRate', d.vatRate, 'type="number" step="0.01"') + field('IRPF (%)', 'irpfRate', d.irpfRate, 'type="number" step="0.01"') + field('Referencia del cliente', 'reference', d.reference) +
       '<div class="modal-field"><div class="modal-lbl">Estado</div><select class="modal-in" data-f="status">' + STATUSES.map((s) => '<option value="' + s + '"' + (d.status === s ? ' selected' : '') + '>' + STATUS_LABEL[s] + '</option>').join('') + '</select></div></div>' +
       '<div class="modal-lbl" style="margin-top:14px">Líneas (precio unitario SIN IVA)</div><div class="inv-line inv-line-h"><span>Descripción</span><span>Cant.</span><span>Precio</span><span>IVA %</span><span>Importe</span><span></span></div><div id="inv-lines">' + d.lines.map(lineRow).join('') + '</div>' +
       '<button class="inv-link" onclick="LigrowInvoicing.ui.addLine()">+ Añadir línea</button>' +
+      '<div class="modal-field" style="margin-top:12px"><div class="modal-lbl">Adjuntar PDF de la factura (opcional · PDF o imagen, máx. 3 MB)</div><input class="modal-in" type="file" id="inv-ed-file" accept="application/pdf,image/jpeg,image/png,image/webp" multiple></div>' +
       '<div class="modal-field" style="margin-top:12px"><div class="modal-lbl">Observaciones</div><textarea class="modal-in" data-f="notes" rows="2">' + esc(d.notes) + '</textarea></div>' +
       '<div class="inv-sum" id="inv-sum">' + sumHtml(t) + '</div>' +
       '<div class="inv-actions"><button class="modal-cancel" onclick="LigrowInvoicing.ui.close()">Cancelar</button><button class="modal-ok" onclick="LigrowInvoicing.ui.saveInvoice()">' + (d.id ? 'Guardar cambios' : 'Crear factura') + '</button></div></div>';
@@ -822,7 +908,7 @@
     } else {
       const s = INV.settings;
       const date = todayISO();
-      draft = { id: '', number: '', status: 'emitida', date, dueDate: addDays(date, s.paymentDays), customerId: INV.customers.length === 1 ? INV.customers[0].id : '', paymentMethod: s.paymentMethod, vatRate: s.defaultVatRate, irpfRate: s.defaultIrpfRate || 0, reference: '', notes: '', lines: [Object.assign({ description: '', quantity: 1, unitPrice: 0, vatRate: s.defaultVatRate }, { net: 0, vat: 0, total: 0 })] };
+      draft = { id: '', number: '', status: 'emitida', date, dueDate: addDays(date, s.paymentDays), customerId: INV.customers.length === 1 ? INV.customers[0].id : '', projectId: INV.customers.length === 1 ? INV.customers[0].projectId || '' : '', paymentMethod: s.paymentMethod, vatRate: s.defaultVatRate, irpfRate: s.defaultIrpfRate || 0, reference: '', notes: '', lines: [Object.assign({ description: '', quantity: 1, unitPrice: 0, vatRate: s.defaultVatRate }, { net: 0, vat: 0, total: 0 })] };
     }
     const o = openOverlay(editorHtml(), true);
     o.addEventListener('input', readEditor);
@@ -839,6 +925,8 @@
     if (faltan.length) return alert('Al cliente le faltan datos: ' + faltan.join(', ') + '. Complétalos en la pestaña Clientes.');
     if (ops.missingIssuer().length) return alert('Faltan datos del emisor en Ajustes: ' + ops.missingIssuer().join(', ') + '.');
     if (!validDate(d.date)) return alert('La fecha no es válida.');
+    const pendingFiles = Array.from((document.getElementById('inv-ed-file') || {}).files || []);
+    try { pendingFiles.forEach(checkUpload); } catch (e) { return alert(e.message); }
     const built = lines.map((l) => buildLine({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate }, { includesVat: false, vatRate: parseFloat(d.vatRate) || 0 }));
     const now = new Date().toISOString();
     let inv;
@@ -846,16 +934,25 @@
       inv = INV.invoices.find((i) => i.id === d.id);
       if (!inv) return;
       if (inv.date.slice(0, 4) !== d.date.slice(0, 4)) return alert('No se puede cambiar el año de una factura ya numerada.');
-      Object.assign(inv, { date: d.date, dueDate: d.dueDate || addDays(d.date, INV.settings.paymentDays), customerId: cust.id, customer: customerSnapshot(cust), lines: built, vatRate: parseFloat(d.vatRate) || 0, irpfRate: parseFloat(d.irpfRate) || 0, paymentMethod: d.paymentMethod, reference: d.reference, notes: d.notes, status: d.status, paidDate: d.status === 'cobrada' ? inv.paidDate || todayISO() : '', updatedAt: now });
+      Object.assign(inv, { date: d.date, dueDate: d.dueDate || addDays(d.date, INV.settings.paymentDays), customerId: cust.id, projectId: d.projectId || '', customer: customerSnapshot(cust), lines: built, vatRate: parseFloat(d.vatRate) || 0, irpfRate: parseFloat(d.irpfRate) || 0, paymentMethod: d.paymentMethod, reference: d.reference, notes: d.notes, status: d.status, paidDate: d.status === 'cobrada' ? inv.paidDate || todayISO() : '', updatedAt: now });
       recalc(inv);
       saveUI();
     } else {
-      inv = buildInvoice({ customerObj: cust, includesVat: false, date: d.date, dueDate: d.dueDate, vatRate: parseFloat(d.vatRate) || 0, irpfRate: parseFloat(d.irpfRate) || 0, lines: lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate })), paymentMethod: d.paymentMethod, reference: d.reference, notes: d.notes, status: d.status });
+      inv = buildInvoice({ customerObj: cust, projectId: d.projectId || '', includesVat: false, date: d.date, dueDate: d.dueDate, vatRate: parseFloat(d.vatRate) || 0, irpfRate: parseFloat(d.irpfRate) || 0, lines: lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate })), paymentMethod: d.paymentMethod, reference: d.reference, notes: d.notes, status: d.status });
       ops.addInvoice(inv);
     }
     closeOverlay();
     render();
     viewModal(inv.id);
+    if (pendingFiles.length) {
+      (async () => {
+        for (const f of pendingFiles) {
+          try { await uploadFileData(inv.id, { name: f.name, kind: 'factura', data: await readDataUrl(f) }); } catch (e) { alert('No se ha podido adjuntar «' + f.name + '»: ' + e.message); }
+        }
+        if (overlay) viewModal(inv.id);
+        render();
+      })();
+    }
   }
 
   // ── Cliente (modal) ───────────────────────────────────────────────────────────────────────────────────
@@ -866,7 +963,7 @@
     openOverlay(
       '<div class="inv-bar"><div><div class="inv-bar-t">' + (c ? 'Editar cliente' : 'Nuevo cliente de facturación') + '</div><div class="inv-bar-s">Estos datos salen en la factura</div></div><div class="inv-bar-a"><button class="inv-x" onclick="LigrowInvoicing.ui.close()" aria-label="Cerrar">×</button></div></div>' +
       '<div class="inv-scroll inv-form" id="inv-cform" data-id="' + (c ? c.id : '') + '"><div class="inv-grid">' +
-      field('Nombre o razón social *', 'name', c && c.name) + field('NIF/CIF/NIE *', 'taxId', c && c.taxId) + field('Dirección *', 'address', c && c.address) + field('Código postal *', 'postalCode', c && c.postalCode) + field('Población *', 'city', c && c.city) + field('Provincia', 'province', c && c.province) + field('País', 'country', (c && c.country) || 'España') + field('Email', 'email', c && c.email) + field('Teléfono', 'phone', c && c.phone) + '</div>' +
+      field('Nombre o razón social *', 'name', c && c.name) + field('NIF/CIF/NIE *', 'taxId', c && c.taxId) + field('Dirección *', 'address', c && c.address) + field('Código postal *', 'postalCode', c && c.postalCode) + field('Población *', 'city', c && c.city) + field('Provincia', 'province', c && c.province) + field('País', 'country', (c && c.country) || 'España') + field('Email', 'email', c && c.email) + field('Teléfono', 'phone', c && c.phone) + '<div class="modal-field"><div class="modal-lbl">Cliente de Ligrow (se asigna a sus facturas)</div>' + projectSelect((c && c.projectId) || '', 'projectId') + '</div></div>' +
       '<div class="inv-actions">' + (c ? '<button class="modal-cancel danger" onclick="LigrowInvoicing.ui.delCustomer(\'' + c.id + '\')">Eliminar</button>' : '') + '<button class="modal-cancel" onclick="LigrowInvoicing.ui.close()">Cancelar</button><button class="modal-ok" onclick="LigrowInvoicing.ui.saveCustomer()">Guardar cliente</button></div></div>');
   }
 
@@ -885,6 +982,44 @@
     arcQuarter(v) { S.facArcQuarter = v; render(); },
     arcSearch(el) { S.facArcSearch = el.value; const pos = el.selectionStart; render(); const n = document.getElementById('inv-arc-search'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* */ } } },
     csv: csvDownload,
+    pickCustomer(v) {
+      readEditor();
+      const c = INV.customers.find((x) => x.id === v);
+      if (c && c.projectId && !draft.projectId) {
+        draft.projectId = c.projectId;
+        const el = document.querySelector('#inv-form [data-f="projectId"]');
+        if (el) el.value = c.projectId;
+      }
+    },
+    assignCustomer(customerId, projectId) {
+      if (!projectId) return;
+      const c = INV.customers.find((x) => x.id === customerId);
+      if (!c) return;
+      c.projectId = projectId;
+      INV.invoices.forEach((i) => { if (i.customerId === customerId && !(i.projectId && clientById(i.projectId))) { i.projectId = projectId; i.updatedAt = new Date().toISOString(); } });
+      saveUI();
+      render();
+    },
+    goInvoices(id) { S.facClient = id; S.facTab = 'facturas'; S.facStatus = ''; S.facSearch = ''; render(); },
+    goOrders(id) {
+      if (typeof selectProj !== 'function') return;
+      S.pedidosClient = id;
+      selectProj('pv');
+      if (typeof setView === 'function') setView('pedidos');
+    },
+    uploadForAI() {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = true;
+      input.accept = 'application/pdf,image/*';
+      input.onchange = () => {
+        const files = Array.from(input.files || []);
+        if (!files.length) return;
+        if (!window.LigrowAI || !window.LigrowAI.ask) return alert('El asistente no está disponible. Crea la factura con «Nueva factura» y adjunta el PDF allí.');
+        window.LigrowAI.ask('Estos archivos son facturas que he EMITIDO yo (no de un proveedor). Léelas y regístralas como facturas emitidas: con su número original, fecha, cliente de facturación (créalo si no existe), importes e IRPF tal como aparecen en el documento, y en estado cobrada solo si el documento indica que está pagada. Adjunta el PDF a cada factura y asígnala al cliente de Ligrow que corresponda (si no lo sabes, pregúntamelo). No dupliques una factura que ya exista con ese número.', files);
+      };
+      input.click();
+    },
     attach: attachFile,
     delFile: removeFile,
     diagnose,

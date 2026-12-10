@@ -4,7 +4,7 @@ const { createInvoicingService, InvoicingError } = require('../src/services/invo
 
 /** Supabase falso con las restricciones relevantes de la migración (número único, FK de cliente, tablas). */
 function fakeSupabase(opts = {}) {
-  const tables = { invoice_settings: [], invoice_customers: [], invoices: [], invoice_files: [] };
+  const tables = { invoice_settings: [], invoice_customers: [], invoices: [], invoice_files: [], supplier_orders: [] };
   const log = [];
   const err = (code, message) => ({ data: null, error: { code, message } });
   function builder(table) {
@@ -217,7 +217,7 @@ test('diagnóstico: dice exactamente qué tablas faltan', async () => {
   assert.equal(ok.ok, true);
   const bad = await createInvoicingService(fakeSupabase({ missing: true })).diagnose();
   assert.equal(bad.ok, false);
-  assert.deepEqual(bad.missing, ['invoice_settings', 'invoice_customers', 'invoices', 'invoice_files']);
+  assert.deepEqual(bad.missing, ['invoice_settings', 'invoice_customers', 'invoices', 'invoice_files', 'supplier_orders.client_id']);
   assert.match(bad.migration, /20261210_invoicing_complete\.sql$/);
 });
 
@@ -230,4 +230,13 @@ test('si solo falta la tabla de archivos, el resto de la facturación sigue func
   const all = await svc.getAll();
   assert.equal(all.filesReady, false);
   assert.deepEqual(all.files, []);
+});
+
+test('el cliente de Ligrow (projectId) de la factura y del cliente de facturación hace ida y vuelta', async () => {
+  const svc = createInvoicingService(fakeSupabase());
+  await svc.saveCustomer('cus_1', { ...customer, projectId: 'cpb' });
+  await svc.saveInvoice('inv_104', { ...invoice(), projectId: 'cpb' });
+  const all = await svc.getAll();
+  assert.equal(all.customers[0].projectId, 'cpb');
+  assert.equal(all.invoices[0].projectId, 'cpb');
 });

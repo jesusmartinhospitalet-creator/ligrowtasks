@@ -81,7 +81,7 @@ function settingsFromRow(row) {
 }
 
 // ── Clientes ─────────────────────────────────────────────────────────────────────────────────────────
-const CUSTOMER_FIELDS = [['name', 'name', 200], ['taxId', 'tax_id', 40], ['address', 'address', 300], ['postalCode', 'postal_code', 20], ['city', 'city', 120], ['province', 'province', 120], ['country', 'country', 80], ['email', 'email', 200], ['phone', 'phone', 60], ['notes', 'notes', 1000]];
+const CUSTOMER_FIELDS = [['name', 'name', 200], ['taxId', 'tax_id', 40], ['address', 'address', 300], ['postalCode', 'postal_code', 20], ['city', 'city', 120], ['province', 'province', 120], ['country', 'country', 80], ['email', 'email', 200], ['phone', 'phone', 60], ['notes', 'notes', 1000], ['projectId', 'project_id', 60]];
 
 function cleanCustomer(id, input) {
   checkId(id);
@@ -175,6 +175,7 @@ function cleanInvoice(id, input) {
     notes: text(input.notes, 3000),
     footer_note: text(input.footerNote, 500),
     created_by: text(input.createdBy, 200),
+    project_id: text(input.projectId, 60),
     updated_at: new Date().toISOString()
   };
 }
@@ -206,6 +207,7 @@ function invoiceFromRow(r) {
     notes: r.notes || '',
     footerNote: r.footer_note || '',
     createdBy: r.created_by || '',
+    projectId: r.project_id || '',
     createdAt: r.created_at,
     updatedAt: r.updated_at
   };
@@ -243,6 +245,9 @@ function mapSupabaseError(error, context) {
   if (error.code === '42P01' || error.code === 'PGRST205' || /could not find the table|does not exist|schema cache/i.test(msg)) {
     return new InvoicingError(503, 'storage_not_ready', 'Faltan tablas de facturación en Supabase (o su API aún no las ve). Ejecuta ' + MIGRATION + ' en Supabase → SQL Editor y vuelve a probar.');
   }
+  if (error.code === '42703' || error.code === 'PGRST204' || /column .* (does not exist|of relation)|could not find the '.*' column/i.test(msg)) {
+    return new InvoicingError(503, 'storage_not_ready', 'Falta actualizar la base de datos (una columna nueva). Ejecuta ' + MIGRATION + ' en Supabase → SQL Editor y vuelve a probar.');
+  }
   if (error.code === '23505') return new InvoicingError(409, 'duplicate_number', 'Ya existe una factura con ese número' + (context && context.number ? ' (' + context.number + ')' : '') + '.');
   if (error.code === '23514') return new InvoicingError(400, 'invalid_request', 'Los datos no cumplen las restricciones de la base de datos: ' + msg);
   if (error.code === '42501' || /row-level security|permission denied/i.test(msg)) {
@@ -266,10 +271,23 @@ function supabaseStore(client) {
       return { settings: must(s), customers: must(c) || [], invoices: must(i) || [] };
     },
     async saveSettings(row) { return must(await client.from('invoice_settings').upsert(row, { onConflict: 'id' }).select().single()); },
-    async saveCustomer(row) { return must(await client.from('invoice_customers').upsert(row, { onConflict: 'id' }).select().single()); },
+    async saveCustomer(row) {
+      let res = await client.from('invoice_customers').upsert(row, { onConflict: 'id' }).select().single();
+      // Sin la columna project_id (migración pendiente) todo sigue funcionando mientras no se asigne cliente de Ligrow.
+      if (res.error && !row.project_id && /project_id/.test(String(res.error.message || ''))) {
+        const { project_id, ...rest } = row;
+        res = await client.from('invoice_customers').upsert(rest, { onConflict: 'id' }).select().single();
+      }
+      return must(res);
+    },
     async deleteCustomer(id) { must(await client.from('invoice_customers').delete().eq('id', id)); },
     async saveInvoice(row) {
       let res = await client.from('invoices').upsert(row, { onConflict: 'id' }).select().single();
+      if (res.error && !row.project_id && /project_id/.test(String(res.error.message || ''))) {
+        const { project_id, ...rest } = row;
+        row = rest;
+        res = await client.from('invoices').upsert(row, { onConflict: 'id' }).select().single();
+      }
       // Si el cliente aún no existe (o se borró), la factura se guarda igualmente con su copia de datos.
       if (res.error && res.error.code === '23503' && row.customer_id) {
         res = await client.from('invoices').upsert({ ...row, customer_id: null }, { onConflict: 'id' }).select().single();
@@ -304,6 +322,12 @@ function supabaseStore(client) {
       for (const t of ['invoice_settings', 'invoice_customers', 'invoices', 'invoice_files']) {
         const r = await client.from(t).select('*', { count: 'exact', head: true });
         tables[t] = r.error ? { ok: false, error: String(r.error.message || r.error.code || 'error') } : { ok: true, rows: r.count || 0 };
+      }
+      // Columnas añadidas después (cliente de Ligrow en facturas, clientes de facturación y pedidos).
+      for (const [t, col] of [['invoices', 'project_id'], ['invoice_customers', 'project_id'], ['supplier_orders', 'client_id']]) {
+        if (t !== 'supplier_orders' && tables[t] && !tables[t].ok) continue;
+        const r = await client.from(t).select(col, { count: 'exact', head: true });
+        tables[t + '.' + col] = r.error ? { ok: false, error: 'Falta la columna ' + col + ' en ' + t } : { ok: true, rows: r.count || 0 };
       }
       return tables;
     }

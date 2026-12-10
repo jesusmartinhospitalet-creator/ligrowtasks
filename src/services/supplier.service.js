@@ -170,6 +170,7 @@ function mapOrder(row) {
     productUrl: row.product_url || row.productUrl || '',
     previewImage: row.preview_image || row.previewImage || '',
     productTitle: row.product_title || row.productTitle || '',
+    clientId: row.client_id || row.clientId || '',
     invoiceNumber: row.invoice_number || row.invoiceNumber || '',
     notes: row.notes || '',
     files: Array.isArray(row.files) ? row.files : [],
@@ -247,7 +248,7 @@ async function listOrders() {
 // La columna delivery_status se añade con la migración 20261122_supplier_orders_delivery.sql.
 // Si todavía no existe, se reintenta sin ella para no perder el pedido (el estado de entrega
 // sigue guardándose en el espacio de trabajo sincronizado).
-const OPTIONAL_COLUMNS = ['delivery_status', 'product_url', 'preview_image', 'product_title'];
+const OPTIONAL_COLUMNS = ['delivery_status', 'product_url', 'preview_image', 'product_title', 'client_id'];
 
 function isMissingDeliveryColumn(error) {
   const text = String((error && (error.message || error.details)) || '');
@@ -286,6 +287,7 @@ async function createOrder(input) {
     status: cleanText(input?.status, 50) || 'Pagado',
     delivery_status: cleanText(input?.deliveryStatus || input?.delivery_status, 30),
     ...productFields(input),
+    client_id: cleanText(input?.clientId !== undefined ? input.clientId : input?.client_id, 60),
     invoice_number: cleanText(input?.invoiceNumber || input?.invoice_number, 100),
     notes: cleanText(input?.notes, 5000),
     files: Array.isArray(input?.files) ? input.files : [],
@@ -339,6 +341,9 @@ async function updateOrder(orderId, input) {
   };
   if (input?.deliveryStatus !== undefined || input?.delivery_status !== undefined) {
     updateData.delivery_status = cleanText(input.deliveryStatus !== undefined ? input.deliveryStatus : input.delivery_status, 30);
+  }
+  if (input?.clientId !== undefined || input?.client_id !== undefined) {
+    updateData.client_id = cleanText(input.clientId !== undefined ? input.clientId : input.client_id, 60);
   }
   if (['productUrl', 'product_url', 'previewImage', 'preview_image', 'productTitle', 'product_title'].some((k) => input?.[k] !== undefined)) {
     Object.assign(updateData, productFields(input));

@@ -1329,6 +1329,7 @@ body{
 .ord-prov{display:flex;align-items:center;gap:11px}
 .ord-prov-ico{width:42px;height:42px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex-shrink:0;background:var(--accent-light);color:var(--accent-text)}
 .ord-prov-name{font-size:13.5px;font-weight:700;color:var(--text-1);line-height:1.25;margin-bottom:5px;overflow-wrap:break-word}
+.ord-client{display:inline-flex;align-items:center;gap:4px;margin:4px 0 0;padding:1px 8px;border-radius:99px;font-size:11px;font-weight:600;background:rgba(99,102,241,.12);color:#4f46e5;vertical-align:middle}
 .ord-cat{display:inline-block;padding:2px 9px;border-radius:999px;background:var(--accent-light);color:var(--accent-text);font-size:11px;font-weight:600}
 
 .ord-concept{display:flex;align-items:center;gap:13px}
@@ -6806,6 +6807,7 @@ function normalizeOrder(o) {
     productUrl: pick('productUrl', 'product_url', ''),
     previewImage: pick('previewImage', 'preview_image', ''),
     productTitle: pick('productTitle', 'product_title', ''),
+    clientId: pick('clientId', 'client_id', ''),
     createdAt: pick('createdAt', 'created_at', undefined),
     updatedAt: pick('updatedAt', 'updated_at', undefined)
   };
@@ -6974,6 +6976,7 @@ const ORD_ICONS = {
   trash:'<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/>',
   image:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
   truck:'<path d="M5 18H3V6a1 1 0 0 1 1-1h10v13M14 9h4l3 3v6h-2"/><circle cx="7.5" cy="18.5" r="2.5"/><circle cx="17.5" cy="18.5" r="2.5"/>',
+  user:'<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   filter:'<path d="M22 3H2l8 9.46V19l4 2v-8.54z"/>',
   link:'<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
 };
@@ -7114,7 +7117,7 @@ function togglePedidosSort() {
   render();
 }
 function clearPedidosFilters() {
-  S.pedidosSearch = ''; S.pedidosFilterSupplier = ''; S.pedidosFilterStatus = ''; S.pedidosYear = ''; S.pedidosQuarter = '';
+  S.pedidosSearch = ''; S.pedidosFilterSupplier = ''; S.pedidosFilterStatus = ''; S.pedidosYear = ''; S.pedidosQuarter = ''; S.pedidosClient = '';
   render();
 }
 function toggleOrderMenu(orderId, event) {
@@ -7156,6 +7159,10 @@ function pedidosContent(p) {
   const search = String(S.pedidosSearch || '').toLowerCase().trim();
   const filterSupplier = S.pedidosFilterSupplier || '';
   const filterStatus = S.pedidosFilterStatus || '';
+  const ligrowClients = DATA.filter(x => x.type === 'cliente');
+  const clientName = (id) => (ligrowClients.find(c => c.id === id) || {}).name || '';
+  if (S.pedidosClient && S.pedidosClient !== '__none' && !ligrowClients.some(c => c.id === S.pedidosClient)) S.pedidosClient = '';
+  const filterClient = S.pedidosClient || '';
   const sortMode = S.pedidosSort || 'recientes';
 
   const filteredOrders = orders.filter(o => {
@@ -7165,6 +7172,8 @@ function pedidosContent(p) {
       if (!hay) return false;
     }
     if (filterSupplier && o.supplierName !== filterSupplier && o.supplierId !== filterSupplier) return false;
+    if (filterClient === '__none') { if (o.clientId) return false; }
+    else if (filterClient && o.clientId !== filterClient) return false;
     if (filterStatus) {
       const [kind, val] = filterStatus.split(':');
       if (kind === 'p' && orderPayStatus(o) !== val) return false;
@@ -7245,6 +7254,7 @@ function pedidosContent(p) {
           <div>
             <div class="ord-prov-name">${esc(order.supplierName || 'Proveedor')}</div>
             ${order.categoryName ? `<span class="ord-cat">${esc(order.categoryName)}</span>` : ''}
+            ${clientName(order.clientId) ? `<span class="ord-client" title="Comprado para este cliente de Ligrow">${oi('user', 11)}${esc(clientName(order.clientId))}</span>` : ''}
           </div>
         </div>
         <div class="ord-c ord-concept">
@@ -7277,7 +7287,7 @@ function pedidosContent(p) {
     </article>`;
   }).join('');
 
-  const filtersActive = !!(search || filterSupplier || filterStatus || selYear);
+  const filtersActive = !!(search || filterSupplier || filterStatus || filterClient || selYear);
   const emptyHtml = `<div class="pedidos-empty">
     <div class="pedidos-empty-ico">${oi(filtersActive ? 'search' : 'box', 30)}</div>
     <div class="pedidos-empty-title">${filtersActive ? 'No hay pedidos con los filtros seleccionados' : 'No hay pedidos registrados todavía'}</div>
@@ -7341,6 +7351,9 @@ function pedidosContent(p) {
         !yearInfo, 'Elige primero un año')}
       ${sel('Proveedor:', '', 'S.pedidosFilterSupplier=this.value;render()',
         opt('', 'Todos', filterSupplier) + allSuppliers.map(s => opt(s, s, filterSupplier)).join(''))}
+      ${sel('Cliente:', '', 'S.pedidosClient=this.value;render()',
+        opt('', 'Todos', filterClient) + opt('__none', 'Sin asignar', filterClient) +
+        ligrowClients.map(c => opt(c.id, c.name + ' (' + allOrders.filter(o => o.clientId === c.id).length + ')', filterClient)).join(''), false, 'Pedidos de material comprados para un cliente de Ligrow')}
       ${sel('Estado:', '', 'S.pedidosFilterStatus=this.value;render()',
         opt('', 'Todos', filterStatus) +
         `<optgroup label="Pago">${['Pagado', 'Recibido', 'Pendiente'].map(v => opt('p:' + v, v, filterStatus)).join('')}</optgroup>` +
@@ -7551,6 +7564,7 @@ async function submitOrderDraft() {
   const invoiceNumber = (document.getElementById('ord-invoice')?.value || draft.invoiceNumber || '').trim();
   const notes = (document.getElementById('ord-notes')?.value || draft.notes || '').trim();
   const categoryName = draft.categoryName || '';
+  const clientId = document.getElementById('ord-client')?.value ?? draft.clientId ?? '';
 
   const p = DATA.find(item => item.type === 'proveedor');
   if (!p) return;
@@ -7569,6 +7583,7 @@ async function submitOrderDraft() {
     deliveryStatus,
     invoiceNumber,
     notes,
+    clientId,
     files: Array.isArray(draft.files) ? draft.files : [],
     updatedAt: new Date().toISOString()
   };
@@ -7843,6 +7858,15 @@ function orderModal() {
           </div>
         </div>
 
+        <!-- Cliente de Ligrow -->
+        <div class="modal-field">
+          <div class="modal-lbl">Cliente de Ligrow (para quién es el material)</div>
+          <select id="ord-client" class="modal-in" onchange="S._orderDraft.clientId=this.value">
+            <option value="">Sin asignar</option>
+            ${DATA.filter(x => x.type === 'cliente').map(c => `<option value="${esc(c.id)}" ${draft.clientId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+          </select>
+        </div>
+
         <!-- Notes -->
         <div class="modal-field">
           <div class="modal-lbl">Notas / Observaciones (opcional)</div>
@@ -7968,7 +7992,7 @@ async function loadSupplierOrders() {
         const fromServer = cleanOrders(data.orders).map(o => {
           const local = localById.get(o.id) || {};
           const out = { ...o };
-          ['deliveryStatus', 'productUrl', 'previewImage', 'productTitle'].forEach(k => { if (!out[k] && local[k]) out[k] = local[k]; });
+          ['deliveryStatus', 'productUrl', 'previewImage', 'productTitle', 'clientId'].forEach(k => { if (!out[k] && local[k]) out[k] = local[k]; });
           return out;
         });
         // Pedidos con id antiguo («ord_…») que nunca llegaron a Supabase: no se descartan, se conservan y se suben.
