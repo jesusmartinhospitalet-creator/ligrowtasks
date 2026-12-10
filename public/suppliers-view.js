@@ -21,7 +21,11 @@
     edit: '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-12M9 7V4h6v3"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-    card: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 10h18"/>'
+    card: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 10h18"/>',
+    back: '<path d="M15 5 8 12l7 7"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-8 8"/>',
+    grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+    list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>'
   };
   const ico = (n, s) => '<svg class="spv-i" width="' + (s || 16) + '" height="' + (s || 16) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + PATHS[n] + '</svg>';
 
@@ -38,18 +42,22 @@
   const termVariants = (t) => { const base = stem(t); return [base].concat((SYN[base] || []).filter((x) => x !== base)); };
 
   // ── Datos ────────────────────────────────────────────────────────────────────────────────────
-  const CAT = { items: [], ready: null, loading: false, byProv: {} };
+  const CAT = { items: [], ready: null, loading: false, byProv: {}, byKey: {}, upgraded: true };
   function indexCatalog() {
-    const by = {};
-    CAT.items.forEach((it) => { (by[it.supplierId] = by[it.supplierId] || { products: [], sections: [] })[it.kind === 'section' ? 'sections' : 'products'].push(it); });
-    CAT.byProv = by;
+    const by = {}; const ids = {};
+    CAT.items.forEach((it, i) => {
+      it.key = it.id || (it.supplierId + '#' + i);
+      ids[it.key] = it;
+      (by[it.supplierId] = by[it.supplierId] || { products: [], sections: [] })[it.kind === 'section' ? 'sections' : 'products'].push(it);
+    });
+    CAT.byProv = by; CAT.byKey = ids;
   }
   async function loadCatalog(force) {
     if (CAT.loading || (!force && CAT.ready !== null)) return;
     CAT.loading = true;
     try {
       const r = await fetch('/api/suppliers/catalog', { credentials: 'same-origin' });
-      if (r.ok) { const d = await r.json(); CAT.items = d.items || []; CAT.ready = d.ready !== false; indexCatalog(); }
+      if (r.ok) { const d = await r.json(); CAT.items = d.items || []; CAT.ready = d.ready !== false; CAT.upgraded = d.products !== false; indexCatalog(); }
       else CAT.ready = false;
     } catch (e) { CAT.ready = false; }
     CAT.loading = false;
@@ -91,7 +99,17 @@
   }
   function matchEntry(p, entry, terms) {
     if (!terms.length) return { score: 0, where: [] };
-    const hs = haystacks(p, entry).map((h) => ({ ...h, ws: stems(h.text) }));
+    return scoreTerms(terms, haystacks(p, entry));
+  }
+  function matchProduct(it, entry, terms) {
+    if (!terms.length) return { score: 0, where: [] };
+    return scoreTerms(terms, [
+      { w: 10, label: 'nombre', text: it.name }, { w: 6, label: 'proveedor', text: entry ? entry.p.name + ' ' + entry.p.type + ' ' + entry.cat.name : '' },
+      { w: 5, label: 'sección', text: it.section }, { w: 3, label: 'descripción', text: it.description }, { w: 3, label: 'especificaciones', text: it.specs }
+    ]);
+  }
+  function scoreTerms(terms, list) {
+    const hs = list.map((h) => ({ ...h, ws: stems(h.text) }));
     let score = 0; const where = new Set();
     for (const t of terms) {
       const vs = termVariants(t);
@@ -135,6 +153,11 @@
     const ordered = terms.length ? all.filter(hit).concat(all.filter((x) => !hit(x))) : all;
     return { shown: ordered.slice(0, 4), more: Math.max(0, ordered.length - 4), total: all.length };
   }
+  function thumbs(pr) {
+    const imgs = ((CAT.byProv[pr.id] || { products: [] }).products).filter((i) => i.image);
+    if (!imgs.length) return '';
+    return '<div class="spv-thumbs">' + imgs.slice(0, 6).map((i) => '<span class="spv-tm" title="' + esc(i.name) + '"><img src="' + esc(i.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.remove()"></span>').join('') + (imgs.length > 6 ? '<span class="spv-tm more">+' + (imgs.length - 6) + '</span>' : '') + '</div>';
+  }
   function row(p, entry, sel, terms, m) {
     const pr = entry.p; const id = String(pr.id || '');
     const tg = tagsFor(pr, terms);
@@ -145,7 +168,7 @@
       logo(pr) +
       '<div class="spv-main"><div class="spv-t"><b>' + hl(pr.name, terms) + '</b><span class="spv-ty">' + hl(pr.type || 'Proveedor', terms) + '</span>' + why + '</div>' +
         '<div class="spv-tags">' + tg.shown.map((x) => '<span class="spv-tag">' + hl(x, terms) + '</span>').join('') + (tg.more ? '<span class="spv-tag more">+' + tg.more + '</span>' : '') + (!tg.total ? '<span class="spv-tag empty">Sin productos añadidos</span>' : '') + '</div>' +
-        note + '</div>' +
+        thumbs(pr) + note + '</div>' +
       '<div class="spv-side"><span class="spv-catchip">' + esc(entry.cat.ico || '📁') + ' ' + esc(entry.cat.name) + '</span>' +
         '<span class="spv-contact">' + (pr.email ? '<span title="' + esc(pr.email) + '">' + ico('mail', 14) + '</span>' : '') + (pr.phone ? '<span title="' + esc(pr.phone) + '">' + ico('phone', 14) + '</span>' : '') + (pr.website ? '<span title="' + esc(pr.website) + '">' + ico('globe', 14) + '</span>' : '') + '</span>' + sync + '</div>' +
     '</div>';
@@ -161,15 +184,147 @@
     return '<div class="spv-chips">' + one('', 'Todos', total) + cats + add + '</div>';
   }
 
+  // ── Productos: tarjetas, ficha y formulario ───────────────────────────────────────────────────────
+  const fmtEur = (n) => Number(n).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
+  const priceOf = (it) => it.priceText || (it.price != null ? fmtEur(it.price) : '');
+  const entryOf = (p, supplierId) => allProviders(p).find((e) => String(e.p.id) === String(supplierId));
+  function pimg(it) {
+    return '<div class="spv-pimg"><span class="spv-phd">' + esc(initials(it.name)) + '</span>' +
+      (it.image ? '<img src="' + esc(it.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">' : '') +
+      (it.source === 'manual' ? '<em class="spv-badge">Ficha</em>' : '') + '</div>';
+  }
+  function pcard(it, entry, terms, withSupplier) {
+    const price = priceOf(it);
+    return '<div class="spv-pc' + (S.spProd === it.key ? ' sel' : '') + '" role="button" tabindex="0" onclick="spvProd(\'' + esc(it.key) + '\')" onkeydown="if(event.key===\'Enter\')spvProd(\'' + esc(it.key) + '\')">' + pimg(it) +
+      '<div class="spv-pbody">' + (withSupplier && entry ? '<span class="spv-psup">' + esc(entry.p.name) + '</span>' : '') + '<b>' + hl(it.name, terms) + '</b>' +
+      (it.section && !withSupplier ? '<small>' + esc(it.section) + '</small>' : '') +
+      '<div class="spv-pprice">' + (price ? '<strong>' + esc(price) + '</strong>' : '<span class="none">Consultar precio</span>') + (it.distPriceText ? '<span class="spv-dist" title="Tu precio de distribuidor">Distribuidor ' + esc(it.distPriceText) + '</span>' : '') + '</div></div></div>';
+  }
+  function specTable(specs) {
+    const rows = String(specs || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    if (!rows.length) return '';
+    return '<table class="spv-spec"><tbody>' + rows.map((l) => { const i = l.indexOf(':'); return i > 0 && i < 60 ? '<tr><th>' + esc(l.slice(0, i)) + '</th><td>' + esc(l.slice(i + 1).trim()) + '</td></tr>' : '<tr><td colspan="2">' + esc(l) + '</td></tr>'; }).join('') + '</tbody></table>';
+  }
+  function productPanel(p, it, entry) {
+    const price = priceOf(it);
+    const sup = entry ? entry.p : { id: it.supplierId, name: 'Proveedor' };
+    return '<div class="spv-ph-bar"><button type="button" class="spv-back" onclick="spvProd(null)">' + ico('back', 15) + esc(sup.name) + '</button><button type="button" class="spv-ib" onclick="spvClose()" aria-label="Cerrar">' + ico('x', 18) + '</button></div>' +
+      '<div class="spv-big"><span class="spv-phd">' + esc(initials(it.name)) + '</span>' + (it.image ? '<img src="' + esc(it.image) + '" alt="" referrerpolicy="no-referrer" onerror="this.remove()">' : '') + '</div>' +
+      '<h3 class="spv-ptitle">' + esc(it.name) + '</h3>' +
+      '<div class="spv-pmeta">' + (it.section ? '<span class="spv-tag">' + esc(it.section) + '</span>' : '') + '<span class="spv-tag">' + (it.source === 'manual' ? 'Ficha manual' : 'Leído de su web') + '</span></div>' +
+      '<div class="spv-prices"><div><span>Precio</span><b>' + (price ? esc(price) : '<i>Consultar</i>') + '</b></div>' + '<div class="dist"><span>' + ico('star', 13) + ' Distribuidor</span><b>' + (it.distPriceText ? esc(it.distPriceText) : '<i>Sin anotar</i>') + '</b></div></div>' +
+      (it.description ? '<p class="spv-desc">' + esc(it.description).replace(/\n/g, '<br>') + '</p>' : '') +
+      (it.specs ? '<div class="spv-sec"><h4>Especificaciones</h4>' + specTable(it.specs) + '</div>' : '') +
+      '<div class="spv-pact wrap">' + (it.url ? '<a class="spv-btn" href="' + esc(it.url) + '" target="_blank" rel="noopener">' + ico('ext', 14) + 'Ver en su web</a>' : '') +
+      (it.id ? '<button type="button" class="spv-btn" onclick="spvEditProduct(\'' + esc(it.key) + '\')">' + ico('edit', 14) + 'Editar ficha</button>' : '') +
+      (it.url && it.id ? '<button type="button" class="spv-btn ghost" id="spv-fill" onclick="spvFillFromPage(\'' + esc(it.key) + '\')">' + ico('sync', 14) + 'Completar desde su página</button>' : '') +
+      (it.id ? '<button type="button" class="spv-btn ghost danger" onclick="spvDeleteProduct(\'' + esc(it.key) + '\')">' + ico('trash', 14) + 'Eliminar</button>' : '') + '</div>' +
+      (S.spErr && S.spErr.id === 'p:' + it.key ? '<p class="spv-stat err">' + esc(S.spErr.msg) + '</p>' : '');
+  }
+
+  // Imagen → JPG pequeño (la ficha se guarda en la base de datos): máx. 720 px
+  window.spvDownscale = function (source, max) {
+    return new Promise((resolve, reject) => {
+      const draw = (src) => {
+        const img = new Image();
+        img.onload = () => {
+          const k = Math.min(1, (max || 720) / Math.max(img.width, img.height));
+          const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+          const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+          resolve(c.toDataURL('image/jpeg', 0.82));
+        };
+        img.onerror = () => reject(new Error('No se ha podido leer la imagen.'));
+        img.src = src;
+      };
+      if (typeof source === 'string') return draw(source);
+      const r = new FileReader(); r.onload = () => draw(r.result); r.onerror = () => reject(new Error('No se ha podido leer el archivo.')); r.readAsDataURL(source);
+    });
+  };
+
+  let FORM = null;
+  function formHtml() {
+    const p = projectOf(); const f = FORM;
+    const sups = allProviders(p).map((e) => '<option value="' + esc(e.p.id) + '"' + (String(e.p.id) === String(f.supplierId) ? ' selected' : '') + '>' + esc(e.p.name) + '</option>').join('');
+    const inp = (id, label, val, ph, extra) => '<label class="spf-f"><span>' + label + '</span><input id="' + id + '" value="' + esc(val || '') + '" placeholder="' + esc(ph || '') + '" ' + (extra || '') + '></label>';
+    return '<div class="spf-ov" onclick="if(event.target===this)spvCloseForm()"><div class="spf" role="dialog" aria-modal="true" aria-label="Ficha de producto">' +
+      '<div class="spf-h"><h3>' + (f.id ? 'Editar ficha' : 'Nuevo producto') + '</h3><button type="button" class="spv-ib" onclick="spvCloseForm()" aria-label="Cerrar">' + ico('x', 18) + '</button></div>' +
+      '<div class="spf-b">' +
+        '<label class="spf-f"><span>Proveedor</span><select id="spf-sup"' + (f.id ? ' disabled' : '') + '>' + sups + '</select></label>' +
+        '<div class="spf-imp"><input id="spf-page" placeholder="Pega el enlace del producto en su web para rellenar la ficha…" value="' + esc(f.pageUrl || '') + '" onkeydown="if(event.key===\'Enter\'){event.preventDefault();spvImportForm()}"><button type="button" class="spv-btn" id="spf-impbtn" onclick="spvImportForm()">' + ico('sync', 14) + 'Importar</button></div>' +
+        '<p class="spf-msg" id="spf-msg">' + esc(f.msg || '') + '</p>' +
+        '<div class="spf-row"><div class="spf-img" id="spf-imgbox">' + imgBoxHtml() + '</div><div class="spf-col">' +
+          inp('spf-name', 'Nombre *', f.name, 'Cinta satinada 25 mm') + inp('spf-section', 'Sección / familia', f.section, 'Cintas') + '</div></div>' +
+        '<div class="spf-grid">' + inp('spf-price', 'Precio', f.price_text, '3,50 € / rollo') + inp('spf-dist', 'Mi precio de distribuidor', f.dist_price_text, '2,60 € / rollo') + inp('spf-url', 'Enlace del producto', f.url, 'https://…') + inp('spf-imgurl', 'Dirección de la imagen (opcional)', /^data:/.test(f.image || '') ? '' : f.image, 'https://…/foto.jpg', 'oninput="spvImgUrl(this.value)"') + '</div>' +
+        '<label class="spf-f"><span>Descripción</span><textarea id="spf-desc" rows="3" placeholder="Para qué sirve, materiales, usos…">' + esc(f.description || '') + '</textarea></label>' +
+        '<label class="spf-f"><span>Especificaciones (una por línea: «Ancho: 25 mm»)</span><textarea id="spf-specs" rows="5" placeholder="Ancho: 25 mm&#10;Longitud: 25 m&#10;Pedido mínimo: 10 rollos">' + esc(f.specs || '') + '</textarea></label>' +
+      '</div><div class="spf-ft"><span class="spf-msg err" id="spf-err"></span><button type="button" class="spv-btn" onclick="spvCloseForm()">Cancelar</button><button type="button" class="spv-btn primary" id="spf-save" onclick="spvSaveForm()">Guardar ficha</button></div></div></div>';
+  }
+  function imgBoxHtml() {
+    const f = FORM;
+    return (f.image ? '<img src="' + esc(f.image) + '" alt="" referrerpolicy="no-referrer">' : '<span>' + ico('image', 26) + '</span>') +
+      '<label class="spf-up">' + (f.image ? 'Cambiar foto' : 'Subir foto') + '<input type="file" accept="image/*" onchange="spvPickImage(this)"></label>';
+  }
+  function openForm(init) {
+    closeForm();
+    FORM = Object.assign({ id: '', supplierId: '', name: '', section: '', price_text: '', dist_price_text: '', url: '', image: '', description: '', specs: '', pageUrl: '', msg: '' }, init);
+    const d = document.createElement('div'); d.id = 'spv-modal'; d.innerHTML = formHtml(); document.body.appendChild(d);
+    setTimeout(() => { const el = document.getElementById(FORM && FORM.id ? 'spf-name' : (FORM && FORM.name ? 'spf-name' : 'spf-page')); if (el) el.focus(); }, 30);
+  }
+  function closeForm() { const m = document.getElementById('spv-modal'); if (m) m.remove(); FORM = null; }
+  const val = (id) => { const el = document.getElementById(id); return el ? el.value : ''; };
+  function readForm() {
+    FORM.name = val('spf-name'); FORM.section = val('spf-section'); FORM.price_text = val('spf-price'); FORM.dist_price_text = val('spf-dist');
+    FORM.url = val('spf-url'); FORM.description = val('spf-desc'); FORM.specs = val('spf-specs'); FORM.pageUrl = val('spf-page');
+    if (!FORM.id) FORM.supplierId = val('spf-sup') || FORM.supplierId;
+  }
+  function renderForm() { const m = document.getElementById('spv-modal'); if (m) m.innerHTML = formHtml(); }
+  window.spvCloseForm = closeForm;
+  window.spvImgUrl = function (v) { if (!FORM) return; FORM.image = String(v || '').trim(); const b = document.getElementById('spf-imgbox'); if (b) b.innerHTML = imgBoxHtml(); };
+  window.spvPickImage = async function (input) {
+    const file = input.files && input.files[0]; if (!file || !FORM) return;
+    try { const data = await window.spvDownscale(file); readForm(); FORM.image = data; renderForm(); } catch (e) { const m = document.getElementById('spf-err'); if (m) m.textContent = e.message; }
+  };
+  window.spvImportForm = async function () {
+    readForm();
+    const url = FORM.pageUrl.trim(); if (!url) return;
+    const btn = document.getElementById('spf-impbtn'); if (btn) btn.disabled = true;
+    try {
+      const r = await supplierRequest('/catalog/import', { method: 'POST', body: JSON.stringify({ url }) });
+      const d = r.product || {};
+      Object.assign(FORM, { name: d.name || FORM.name, url: d.url || FORM.url, image: d.image || FORM.image, price_text: d.priceText || FORM.price_text, description: d.description || FORM.description, specs: d.specs || FORM.specs, msg: 'Datos leídos de la página. Revísalos antes de guardar.' });
+    } catch (e) { FORM.msg = e.message || 'No se ha podido leer esa página.'; }
+    renderForm();
+  };
+  window.spvSaveForm = async function () {
+    readForm();
+    const err = document.getElementById('spf-err');
+    if (!FORM.name.trim()) { if (err) err.textContent = 'Falta el nombre del producto.'; return; }
+    if (!FORM.supplierId) { if (err) err.textContent = 'Elige un proveedor.'; return; }
+    const btn = document.getElementById('spf-save'); if (btn) btn.disabled = true;
+    const body = { name: FORM.name, section: FORM.section, price_text: FORM.price_text, dist_price_text: FORM.dist_price_text, url: FORM.url, image: FORM.image, description: FORM.description, specs: FORM.specs };
+    try {
+      const sid = FORM.supplierId;
+      const r = FORM.id
+        ? await supplierRequest('/' + encodeURIComponent(sid) + '/catalog/items/' + encodeURIComponent(FORM.id), { method: 'PUT', body: JSON.stringify(body) })
+        : await supplierRequest('/' + encodeURIComponent(sid) + '/catalog/items', { method: 'POST', body: JSON.stringify(body) });
+      closeForm();
+      await reload();
+      if (r && r.item) { S.spSel = String(sid); S.spProd = (CAT.items.find((x) => x.id === r.item.id) || {}).key || null; }
+      keepScroll(() => render());
+    } catch (e) { if (err) err.textContent = e.message || 'No se ha podido guardar.'; if (btn) btn.disabled = false; }
+  };
+  async function reload() { CAT.ready = null; CAT.loading = false; CAT.loading = true; try { const r = await fetch('/api/suppliers/catalog', { credentials: 'same-origin' }); if (r.ok) { const d = await r.json(); CAT.items = d.items || []; CAT.ready = d.ready !== false; CAT.upgraded = d.products !== false; indexCatalog(); } else CAT.ready = false; } catch (e) { CAT.ready = false; } CAT.loading = false; }
+
   // ── Panel de detalle ─────────────────────────────────────────────────────────────────────────
   function panel(p, entry, terms) {
+    const entryPanel = entry;
     const pr = entry.p; const cat = entry.cat; const id = String(pr.id);
     const data = CAT.byProv[pr.id] || { products: [], sections: [] };
     const q = norm(S.spPq || '');
     const pTerms = stems(S.spPq || '');
     const filt = (list) => (pTerms.length ? list.filter((it) => pTerms.every((t) => stems(it.name + ' ' + (it.section || '')).some((w) => termVariants(t).some((v) => w.startsWith(v))))) : list);
     const prods = filt(data.products);
-    const web = providerWebsiteHtml ? providerWebsiteHtml(pr.website) : '';
+    const web = typeof providerWebsiteHtml === 'function' ? providerWebsiteHtml(pr.website) : '';
     const info = [
       pr.email ? ['Email', '<a href="mailto:' + esc(pr.email) + '">' + esc(pr.email) + '</a>'] : null,
       pr.phone ? ['Teléfono', '<a href="tel:' + esc(String(pr.phone).replace(/\s+/g, '')) + '">' + esc(pr.phone) + '</a>'] : null,
@@ -188,30 +343,25 @@
     const lines = String(pr.productList || '').split(/\n+/).map((x) => x.trim()).filter(Boolean);
     const list = lines.length ? '<div class="spv-sec"><h4>' + ico('bag', 15) + 'Productos y servicios</h4><ul class="spv-ul">' + lines.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul></div>' : '';
 
-    // Catálogo web
+    // Catálogo (web + fichas manuales)
     const syncing = S.spSync === id;
-    const status = pr.catalogSyncedAt ? 'Última sincronización: ' + esc(fmtDate(pr.catalogSyncedAt)) + (pr.catalogStatus ? ' · ' + esc(pr.catalogStatus) : '') : (pr.catalogStatus ? esc(pr.catalogStatus) : 'Aún no se ha leído su web.');
+    const status = pr.catalogSyncedAt ? 'Web leída el ' + esc(fmtDate(pr.catalogSyncedAt)) + (pr.catalogStatus ? ' · ' + esc(pr.catalogStatus) : '') : (pr.catalogStatus ? esc(pr.catalogStatus) : (pr.website ? 'Aún no se ha leído su web.' : ''));
     const needsMig = CAT.ready === false;
     let webBody;
-    if (!pr.website) webBody = '<p class="spv-muted">Añade la web del proveedor en «Editar» y podré leer sus productos y precios públicos.</p>';
-    else if (needsMig) webBody = '<p class="spv-muted">El catálogo web aún no está activado en la base de datos. Ejecuta la migración <code>20261211_supplier_catalog.sql</code> en Supabase.</p>';
-    else if (!data.products.length && !data.sections.length) webBody = '<p class="spv-muted">Todavía no hay productos leídos de la web.</p>';
+    const secs = data.sections.length ? '<div class="spv-secs"><small>Secciones de su web</small><div>' + data.sections.slice(0, 40).map((x) => x.url ? '<a class="spv-tag" target="_blank" rel="noopener" href="' + esc(x.url) + '">' + hl(x.name, pTerms) + '</a>' : '<span class="spv-tag">' + esc(x.name) + '</span>').join('') + '</div></div>' : '';
+    if (needsMig) webBody = '<p class="spv-muted">El catálogo aún no está activado en la base de datos. Ejecuta las migraciones <code>20261211_supplier_catalog.sql</code> y <code>20261212_catalog_products.sql</code> en Supabase.</p>';
+    else if (!data.products.length) webBody = '<div class="spv-emptyp"><span>' + ico('image', 28) + '</span><b>Aún no hay productos</b><p>' + (pr.website ? 'Pulsa «Sincronizar» para leer su web, o ' : '') + 'añade fichas a mano (foto, precio, especificaciones). También puedes pedírselo al asistente: dale una captura, un PDF o un enlace del producto.</p></div>' + secs;
     else {
-      const items = prods.slice(0, S.spAll === id ? 400 : 12).map((it) => {
-        const th = it.image ? '<span class="spv-th"><img src="' + esc(it.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add(\'noimg\');this.remove()"></span>' : '<span class="spv-th noimg"></span>';
-        const tag = it.url ? 'a href="' + esc(it.url) + '" target="_blank" rel="noopener"' : 'div';
-        const end = it.url ? 'a' : 'div';
-        return '<' + tag + ' class="spv-prod">' + th + '<span class="spv-pt"><b>' + hl(it.name, pTerms) + '</b>' + (it.section ? '<small>' + esc(it.section) + '</small>' : '') + '</span>' + (it.priceText ? '<span class="spv-pp">' + esc(it.priceText) + '</span>' : '<span class="spv-pp none">Consultar</span>') + '</' + end + '>';
-      }).join('');
+      const shown = prods.slice(0, S.spAll === id ? 400 : 12);
       const more = prods.length > 12 && S.spAll !== id ? '<button type="button" class="spv-more" onclick="spvShowAll(\'' + esc(id) + '\')">Ver los ' + prods.length + ' productos</button>' : '';
-      const secs = data.sections.length ? '<div class="spv-secs"><small>Secciones de su web</small><div>' + data.sections.slice(0, 40).map((s) => s.url ? '<a class="spv-tag" target="_blank" rel="noopener" href="' + esc(s.url) + '">' + hl(s.name, pTerms) + '</a>' : '<span class="spv-tag">' + esc(s.name) + '</span>').join('') + '</div></div>' : '';
       webBody = (data.products.length > 6 ? '<div class="spv-psearch">' + ico('search', 14) + '<input id="spv-pq" type="search" placeholder="Buscar en su catálogo…" value="' + esc(S.spPq || '') + '" oninput="spvPq(this.value)"></div>' : '') +
-        (prods.length ? '<div class="spv-prods">' + items + '</div>' + more : (data.products.length ? '<p class="spv-muted">Ningún producto coincide con «' + esc(q) + '».</p>' : '<p class="spv-muted">No encontré productos con precio visible; sí estas secciones:</p>')) + secs;
+        (prods.length ? '<div class="spv-pgrid">' + shown.map((it) => pcard(it, entry, pTerms, false)).join('') + '</div>' + more : '<p class="spv-muted">Ningún producto coincide con «' + esc(q) + '».</p>') + secs;
     }
-    const catSec = '<div class="spv-sec"><div class="spv-sech"><h4>' + ico('globe', 15) + 'Catálogo de su web</h4>' +
-      (pr.website && !needsMig ? '<button type="button" class="spv-btn" ' + (syncing ? 'disabled' : '') + ' onclick="spvSync(\'' + esc(id) + '\')">' + ico('sync', 14) + (syncing ? 'Leyendo su web…' : (pr.catalogSyncedAt ? 'Actualizar' : 'Sincronizar catálogo')) + '</button>' : '') + '</div>' +
-      '<p class="spv-stat' + (S.spErr && S.spErr.id === id ? ' err' : '') + '">' + (S.spErr && S.spErr.id === id ? esc(S.spErr.msg) : status) + '</p>' + webBody +
-      '<p class="spv-fine">Solo se leen datos públicos de su web. Los precios de distribuidor (con login) no se pueden leer: anótalos en «Mis ventajas».</p></div>';
+    const catSec = '<div class="spv-sec"><div class="spv-sech"><h4>' + ico('grid', 15) + 'Catálogo de productos' + (data.products.length ? ' <span class="spv-n">' + data.products.length + '</span>' : '') + '</h4><span class="spv-sechb">' +
+      (CAT.ready !== false ? '<button type="button" class="spv-btn ghost" onclick="spvAddProduct(\'' + esc(id) + '\')">' + ico('plus', 14) + 'Producto</button>' : '') +
+      (pr.website && !needsMig ? '<button type="button" class="spv-btn" ' + (syncing ? 'disabled' : '') + ' onclick="spvSync(\'' + esc(id) + '\')">' + ico('sync', 14) + (syncing ? 'Leyendo su web…' : (pr.catalogSyncedAt ? 'Actualizar' : 'Sincronizar')) + '</button>' : '') + '</span></div>' +
+      (status || (S.spErr && S.spErr.id === id) ? '<p class="spv-stat' + (S.spErr && S.spErr.id === id ? ' err' : '') + '">' + (S.spErr && S.spErr.id === id ? esc(S.spErr.msg) : status) + '</p>' : '') + webBody +
+      '<p class="spv-fine">De su web solo se leen datos públicos; los precios de distribuidor (con login) se anotan en cada ficha o en «Mis ventajas».</p></div>';
 
     const orders = ordersFor(p, pr);
     const ord = '<div class="spv-sec"><div class="spv-sech"><h4>' + ico('clock', 15) + 'Pedidos recientes</h4><button type="button" class="spv-btn ghost" onclick="spvNewOrder(\'' + esc(id) + '\')">' + ico('plus', 14) + 'Nuevo pedido</button></div>' +
@@ -221,7 +371,7 @@
       '<button type="button" class="spv-ib" onclick="spvClose()" aria-label="Cerrar">' + ico('x', 18) + '</button></div>' +
       '<div class="spv-pact"><button type="button" class="spv-btn" onclick="openEditProvider(\'' + esc(p.id) + '\',\'' + esc(cat.id) + '\',\'' + esc(id) + '\')">' + ico('edit', 14) + 'Editar</button>' +
       '<button type="button" class="spv-btn ghost danger" onclick="deleteProvider(\'' + esc(p.id) + '\',\'' + esc(cat.id) + '\',\'' + esc(id) + '\',event)">' + ico('trash', 14) + 'Eliminar</button></div>' +
-      '<div class="spv-body">' + infoHtml + adv + rates + list + catSec + ord + '</div>';
+      '<div class="spv-body">' + infoHtml + adv + catSec + rates + list + ord + '</div>';
   }
 
   // ── Vista ────────────────────────────────────────────────────────────────────────────────────
@@ -242,27 +392,48 @@
     const entries = allProviders(p);
     const terms = stems(S.spQ || '');
     const active = S.spCat || '';
-    let list = entries.filter((e) => !active || e.cat.id === active).map((e) => ({ e, m: matchEntry(p, e, terms) })).filter((x) => x.m);
-    if (terms.length) list.sort((a, b) => b.m.score - a.m.score);
+    const mode = S.spMode === 'prod' ? 'prod' : 'prov';
+    const catName = active ? ((p.cats || []).find((c) => c.id === active) || {}).name : '';
+    const inCat = (e) => !active || e.cat.id === active;
+    const prodsAll = [];
+    entries.filter(inCat).forEach((e) => ((CAT.byProv[e.p.id] || { products: [] }).products).forEach((it) => prodsAll.push({ it, e })));
+
+    let body; let count; let noun;
+    if (mode === 'prod') {
+      let list = prodsAll.map((x) => ({ ...x, m: matchProduct(x.it, x.e, terms) })).filter((x) => x.m);
+      if (terms.length) list.sort((a, b) => b.m.score - a.m.score);
+      count = list.length; noun = ['producto', 'productos'];
+      const cap = S.spShow || 60;
+      if (!prodsAll.length) body = '<div class="spv-empty"><b>Todavía no hay productos en el catálogo</b><span>Abre un proveedor y pulsa «Sincronizar» para leer su web, o añade fichas a mano. También puedes decirle al asistente: «añade a Dortex la cinta satinada de 25 mm a 3,50 €» o enviarle una captura del producto.</span><button type="button" class="spv-btn" onclick="spvMode(\'prov\')">Ver proveedores</button></div>';
+      else if (!list.length) body = '<div class="spv-empty"><b>Ningún producto coincide con «' + esc(S.spQ) + '»</b><span>Prueba con otra palabra.</span></div>';
+      else body = '<div class="spv-gallery">' + list.slice(0, cap).map((x) => pcard(x.it, x.e, terms, true)).join('') + '</div>' + (list.length > cap ? '<div class="spv-moreb"><button type="button" class="spv-more" onclick="spvShowMore()">Ver más (' + (list.length - cap) + ')</button></div>' : '');
+    } else {
+      const list = entries.filter(inCat).map((e) => ({ e, m: matchEntry(p, e, terms) })).filter((x) => x.m);
+      if (terms.length) list.sort((a, b) => b.m.score - a.m.score);
+      count = list.length; noun = ['proveedor', 'proveedores'];
+      if (!entries.length) body = '<div class="spv-empty"><b>Aún no hay proveedores</b><span>Crea una categoría y añade tu primer proveedor.</span><button type="button" class="spv-new" data-provider-project="' + esc(p.id) + '" data-provider-category="' + esc((p.cats && p.cats[0] && p.cats[0].id) || '') + '">' + ico('plus', 16) + 'Añadir proveedor</button></div>';
+      else if (!list.length) body = '<div class="spv-empty"><b>Ningún proveedor coincide con «' + esc(S.spQ) + '»</b><span>Prueba con otra palabra' + (catName ? ' o busca en todas las categorías.' : '.') + '</span>' + (catName ? '<button type="button" class="spv-btn" onclick="spvCat(\'\')">Buscar en todas</button>' : '') + '</div>';
+      else body = '<div class="spv-list">' + list.map((x) => row(p, x.e, S.spSel, terms, x.m)).join('') + '</div>';
+    }
+
     const sel = S.spSel && entries.find((e) => String(e.p.id) === S.spSel) ? S.spSel : null;
     const selEntry = sel ? entries.find((e) => String(e.p.id) === sel) : null;
-    const catName = active ? ((p.cats || []).find((c) => c.id === active) || {}).name : '';
+    const prodSel = S.spProd ? CAT.byKey[S.spProd] : null;
+    const prodEntry = prodSel ? entryOf(p, prodSel.supplierId) : null;
+    const showProd = prodSel && prodEntry;
+    const showSup = !showProd && selEntry;
 
-    let body;
-    if (!entries.length) body = '<div class="spv-empty"><b>Aún no hay proveedores</b><span>Crea una categoría y añade tu primer proveedor.</span><button type="button" class="spv-new" data-provider-project="' + esc(p.id) + '" data-provider-category="' + esc((p.cats && p.cats[0] && p.cats[0].id) || '') + '">' + ico('plus', 16) + 'Añadir proveedor</button></div>';
-    else if (!list.length) body = '<div class="spv-empty"><b>Ningún proveedor coincide con «' + esc(S.spQ) + '»</b><span>Prueba con otra palabra' + (catName ? ' o busca en todas las categorías.' : '.') + '</span>' + (catName ? '<button type="button" class="spv-btn" onclick="spvCat(\'\')">Buscar en todas</button>' : '') + '</div>';
-    else body = '<div class="spv-list">' + list.map((x) => row(p, x.e, sel, terms, x.m)).join('') + '</div>';
-
-    const count = list.length;
+    const seg = '<div class="spv-seg" role="tablist"><button type="button" class="' + (mode === 'prov' ? 'on' : '') + '" onclick="spvMode(\'prov\')">' + ico('list', 15) + 'Proveedores</button><button type="button" class="' + (mode === 'prod' ? 'on' : '') + '" onclick="spvMode(\'prod\')">' + ico('grid', 15) + 'Productos' + (prodsAll.length ? '<i>' + prodsAll.length + '</i>' : '') + '</button></div>';
     const head = '<div class="spv-card"><div class="spv-bar"><label class="spv-search">' + ico('search', 18) +
       '<input id="spv-q" type="search" autocomplete="off" placeholder="Buscar proveedor, producto o servicio… (p. ej. tarjetas, cintas, flyers)" value="' + esc(S.spQ || '') + '" oninput="spvQ(this.value)" onkeydown="if(event.key===\'Escape\'){spvQ(\'\');}">' +
-      (S.spQ ? '<button type="button" class="spv-clear" onclick="spvQ(\'\')" aria-label="Borrar búsqueda">' + ico('x', 15) + '</button>' : '') + '</label>' +
-      '</div>' +
+      (S.spQ ? '<button type="button" class="spv-clear" onclick="spvQ(\'\')" aria-label="Borrar búsqueda">' + ico('x', 15) + '</button>' : '') + '</label>' + seg +
+      (mode === 'prod' && CAT.ready !== false ? '<button type="button" class="spv-new" onclick="spvAddProduct()">' + ico('plus', 16) + 'Producto</button>' : '') + '</div>' +
       chips(p, active) +
-      '<div class="spv-count">' + (terms.length ? count + (count === 1 ? ' resultado' : ' resultados') + ' para «' + esc(S.spQ) + '»' : count + (count === 1 ? ' proveedor' : ' proveedores') + (catName ? ' en ' + esc(catName) : '')) + '</div>' + body + '</div>';
+      '<div class="spv-count">' + (terms.length ? count + (count === 1 ? ' resultado' : ' resultados') + ' para «' + esc(S.spQ) + '»' : count + ' ' + (count === 1 ? noun[0] : noun[1]) + (catName ? ' en ' + esc(catName) : '')) + '</div>' + body + '</div>';
 
-    const side = selEntry ? '<div class="spv-backdrop" onclick="spvClose()"></div><aside class="spv-panel" aria-label="Ficha del proveedor">' + panel(p, selEntry, terms) + '</aside>' : '';
-    return '<div class="spv' + (selEntry ? ' has-panel' : '') + '"><div class="spv-main-col">' + head + '</div>' + side + '</div>';
+    const side = showProd ? '<div class="spv-backdrop" onclick="spvClose()"></div><aside class="spv-panel" aria-label="Ficha del producto">' + productPanel(p, prodSel, prodEntry) + '</aside>'
+      : showSup ? '<div class="spv-backdrop" onclick="spvClose()"></div><aside class="spv-panel" aria-label="Ficha del proveedor">' + panel(p, selEntry, terms) + '</aside>' : '';
+    return '<div class="spv' + (side ? ' has-panel' : '') + '"><div class="spv-main-col">' + head + '</div>' + side + '</div>';
   };
 
   // ── Acciones ─────────────────────────────────────────────────────────────────────────────────
@@ -277,8 +448,49 @@
     keepScroll(() => render()); refocus('spv-pq', pos);
   };
   window.spvCat = function (id) { S.spCat = id || ''; keepScroll(() => render()); };
-  window.spvSelect = function (id) { S.spSel = String(id); S.spPq = ''; S.spAll = null; S.spErr = null; keepScroll(() => render()); };
-  window.spvClose = function () { S.spSel = null; keepScroll(() => render()); };
+  window.spvSelect = function (id) { S.spSel = String(id); S.spProd = null; S.spPq = ''; S.spAll = null; S.spErr = null; keepScroll(() => render()); };
+  window.spvClose = function () { S.spSel = null; S.spProd = null; keepScroll(() => render()); };
+  window.spvMode = function (m) { S.spMode = m; S.spShow = 0; keepScroll(() => render()); };
+  window.spvShowMore = function () { S.spShow = (S.spShow || 60) + 60; keepScroll(() => render()); };
+  window.spvProd = function (key) {
+    if (!key) { S.spProd = null; keepScroll(() => render()); return; }
+    const it = CAT.byKey[key]; if (!it) return;
+    S.spProd = key; S.spSel = String(it.supplierId); S.spErr = null; keepScroll(() => render());
+  };
+  window.spvAddProduct = function (supplierId) {
+    const p = projectOf(); const first = allProviders(p)[0];
+    openForm({ supplierId: supplierId || S.spSel || (first && first.p.id) || '' });
+  };
+  window.spvEditProduct = function (key) {
+    const it = CAT.byKey[key]; if (!it || !it.id) return;
+    openForm({ id: it.id, supplierId: it.supplierId, name: it.name, section: it.section, price_text: it.priceText, dist_price_text: it.distPriceText, url: it.url, image: it.image, description: it.description, specs: it.specs });
+  };
+  window.spvDeleteProduct = async function (key) {
+    const it = CAT.byKey[key]; if (!it || !it.id) return;
+    if (!confirm('¿Eliminar «' + it.name + '» del catálogo?')) return;
+    try {
+      await supplierRequest('/' + encodeURIComponent(it.supplierId) + '/catalog/items/' + encodeURIComponent(it.id), { method: 'DELETE' });
+      S.spProd = null; await reload(); keepScroll(() => render());
+    } catch (e) { S.spErr = { id: 'p:' + key, msg: e.message || 'No se ha podido eliminar.' }; keepScroll(() => render()); }
+  };
+  window.spvFillFromPage = async function (key) {
+    const it = CAT.byKey[key]; if (!it || !it.id || !it.url) return;
+    const btn = document.getElementById('spv-fill'); if (btn) { btn.disabled = true; btn.lastChild.textContent = 'Leyendo…'; }
+    try {
+      const r = await supplierRequest('/catalog/import', { method: 'POST', body: JSON.stringify({ url: it.url }) });
+      const d = r.product || {};
+      const body = {};
+      if (d.description && !it.description) body.description = d.description;
+      if (d.specs && !it.specs) body.specs = d.specs;
+      if (d.image && !it.image) body.image = d.image;
+      if (d.priceText && !it.priceText) body.price_text = d.priceText;
+      if (!Object.keys(body).length) throw new Error('No he encontrado datos nuevos en su página.');
+      await supplierRequest('/' + encodeURIComponent(it.supplierId) + '/catalog/items/' + encodeURIComponent(it.id), { method: 'PUT', body: JSON.stringify(body) });
+      S.spErr = null; await reload();
+      const again = CAT.items.find((x) => x.id === it.id); S.spProd = again ? again.key : null;
+    } catch (e) { S.spErr = { id: 'p:' + key, msg: e.message || 'No se ha podido leer su página.' }; }
+    keepScroll(() => render());
+  };
   window.spvShowAll = function (id) { S.spAll = id; keepScroll(() => render()); };
   window.spvNewOrder = function (id) {
     const p = projectOf();
@@ -306,5 +518,5 @@
       keepScroll(() => render());
     }
   };
-  window.spvReload = function () { CAT.ready = null; return loadCatalog(true); };
+  window.spvReload = async function () { await reload(); if (S.proj && S.proj.type === 'proveedor' && S.view !== 'pedidos') keepScroll(() => render()); };
 })();

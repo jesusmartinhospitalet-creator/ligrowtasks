@@ -410,11 +410,105 @@
           category: c.name, name: p.name, type: p.type, email: p.email || null, phone: p.phone || null, website: p.website || null,
           payment_terms: p.payment || null, lead_time: p.leadTime || null, products: p.productList || '', rates: p.prices || [],
           distributor_advantages: p.highlightNote || null,
-          web_catalog: p.catalogSyncedAt ? { synced_at: p.catalogSyncedAt, products: web.products.length, sections: web.sections.map((i) => i.name).slice(0, 25), matching_products: matching.slice(0, 8).map((i) => ({ name: i.name, price: i.priceText || null, url: i.url || null })) } : null
+          web_catalog: (p.catalogSyncedAt || web.products.length) ? { synced_at: p.catalogSyncedAt || null, products: web.products.length, sections: web.sections.map((i) => i.name).slice(0, 25), matching_products: matching.slice(0, 8).map((i) => ({ name: i.name, price: i.priceText || null, distributor_price: i.distPriceText || null, specs: i.specs || null, url: i.url || null })) } : null
         });
       });
     });
     return ok({ categories: (pv.cats || []).map((c) => c.name), total: out.length, suppliers: out.slice(0, 60) });
+  }
+
+  // ── Catálogo de productos por proveedor ───────────────────────────────────────────────────────
+  async function catalogOf(supplierId) {
+    const st = window.ligrowCatalogState;
+    if (st && st.ready === null && typeof window.spvReload === 'function') await window.spvReload();
+    const by = (window.ligrowCatalogState && window.ligrowCatalogState.byProv) || {};
+    return ((by[supplierId] || {}).products) || [];
+  }
+
+  async function imageFromRefs(refs) {
+    for (const ref of Array.isArray(refs) ? refs : []) {
+      const a = attachments.get(String(ref));
+      if (!a) return { error: 'No existe el adjunto «' + ref + '». Los disponibles: ' + ([...attachments.keys()].join(', ') || 'ninguno') + '.' };
+      if (!/^image\//.test(a.mediaType || '')) continue;
+      try { return { image: await window.spvDownscale(dataUrlOf(a)) }; } catch (e) { return { error: 'No se ha podido preparar la imagen: ' + e.message }; }
+    }
+    return {};
+  }
+
+  async function addCatalogProduct(input) {
+    const pv = supplierProject();
+    if (!pv) return fail('No tienes acceso al espacio de proveedores.');
+    const s = findSupplier(pv, input.supplier);
+    if (!s.ok) return fail(s.error + ' Si es nuevo, créalo antes con create_supplier.', s.candidates);
+    const body = { name: txt(input.name) || '', url: txt(input.url) || '', price_text: txt(input.price) || '', dist_price_text: txt(input.distributor_price) || '', section: txt(input.section) || '', description: txt(input.description) || '', specs: txt(input.specs) || '', image: txt(input.image_url) || '' };
+    const notes = [];
+    if (body.url) {
+      try {
+        const r = await supplierRequest('/catalog/import', { method: 'POST', body: JSON.stringify({ url: body.url }) });
+        const d = r.product || {};
+        body.name = body.name || d.name || ''; body.image = body.image || d.image || ''; body.price_text = body.price_text || d.priceText || '';
+        body.description = body.description || d.description || ''; body.specs = body.specs || d.specs || '';
+        body.url = d.url || body.url;
+      } catch (e) { notes.push('No pude leer la página del producto (' + e.message + ').'); }
+    }
+    if (!body.name) return fail('Falta el nombre del producto' + (notes.length ? '. ' + notes[0] : '.'));
+    const img = await imageFromRefs(input.attachment_refs);
+    if (img.error) return fail(img.error);
+    if (img.image) body.image = img.image;
+    try {
+      const res = await supplierRequest('/' + encodeURIComponent(s.value.p.id) + '/catalog/items', { method: 'POST', body: JSON.stringify(body) });
+      const item = res && res.item;
+      if (typeof window.spvReload === 'function') await window.spvReload();
+      return ok({ supplier: s.value.p.name, product: body.name, price: body.price_text || null, distributor_price: body.dist_price_text || null, photo: Boolean(body.image), specs: body.specs ? body.specs.split('\n').length : 0, notes }, {
+        mutated: true,
+        summary: 'Ficha añadida: ' + body.name + ' (' + s.value.p.name + ')',
+        undo: item && item.id ? { label: 'añadir la ficha ' + body.name, run: async () => { await supplierRequest('/' + encodeURIComponent(s.value.p.id) + '/catalog/items/' + encodeURIComponent(item.id), { method: 'DELETE' }); if (window.spvReload) await window.spvReload(); return { ok: true }; } } : undefined
+      });
+    } catch (e) {
+      return fail('No se ha podido guardar la ficha: ' + e.message);
+    }
+  }
+
+  async function findCatalogProduct(input) {
+    const pv = supplierProject();
+    if (!pv) return { error: fail('No tienes acceso al espacio de proveedores.') };
+    const s = findSupplier(pv, input.supplier);
+    if (!s.ok) return { error: fail(s.error, s.candidates) };
+    const list = (await catalogOf(s.value.p.id)).filter((i) => i.id);
+    const r = resolve(list, input.product, { ids: (i) => [i.id], names: (i) => [i.name], label: (i) => i.name, noun: 'el producto' });
+    if (!r.ok) return { error: fail(r.error, r.candidates) };
+    return { supplier: s.value.p, item: r.value };
+  }
+
+  async function updateCatalogProduct(input) {
+    const f = await findCatalogProduct(input);
+    if (f.error) return f.error;
+    const body = {};
+    const map = { name: 'name', price: 'price_text', distributor_price: 'dist_price_text', section: 'section', description: 'description', specs: 'specs', url: 'url', image_url: 'image' };
+    Object.keys(map).forEach((k) => { if (input[k] !== undefined && input[k] !== null) body[map[k]] = String(input[k]); });
+    const img = await imageFromRefs(input.attachment_refs);
+    if (img.error) return fail(img.error);
+    if (img.image) body.image = img.image;
+    if (!Object.keys(body).length) return fail('No has indicado nada que cambiar.');
+    try {
+      await supplierRequest('/' + encodeURIComponent(f.supplier.id) + '/catalog/items/' + encodeURIComponent(f.item.id), { method: 'PUT', body: JSON.stringify(body) });
+      if (typeof window.spvReload === 'function') await window.spvReload();
+      return ok({ supplier: f.supplier.name, product: body.name || f.item.name, changed: Object.keys(body) }, { mutated: true, summary: 'Ficha actualizada: ' + f.item.name });
+    } catch (e) {
+      return fail('No se ha podido actualizar la ficha: ' + e.message);
+    }
+  }
+
+  async function deleteCatalogProduct(input) {
+    const f = await findCatalogProduct(input);
+    if (f.error) return f.error;
+    try {
+      await supplierRequest('/' + encodeURIComponent(f.supplier.id) + '/catalog/items/' + encodeURIComponent(f.item.id), { method: 'DELETE' });
+      if (typeof window.spvReload === 'function') await window.spvReload();
+      return ok({ supplier: f.supplier.name, deleted: f.item.name }, { mutated: true, summary: 'Ficha eliminada: ' + f.item.name });
+    } catch (e) {
+      return fail('No se ha podido eliminar la ficha: ' + e.message);
+    }
   }
 
   async function syncSupplierCatalog(input) {
@@ -1564,6 +1658,9 @@
     list_apps: () => ok({ apps: appsScope().map((a) => ({ name: a.name, description: a.sub || '', connections: (a.conns || []).map((x) => x.name + ' — ' + x.detail) })) }),
     list_suppliers: listSuppliers,
     sync_supplier_catalog: syncSupplierCatalog,
+    add_catalog_product: addCatalogProduct,
+    update_catalog_product: updateCatalogProduct,
+    delete_catalog_product: deleteCatalogProduct,
     list_orders: listOrders,
     read_order_document: readOrderDocument,
     set_order_product: setOrderProduct,
