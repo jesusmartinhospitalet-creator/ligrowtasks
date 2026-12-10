@@ -125,7 +125,6 @@
     const files = t.files || [];
     const links = t.links || [];
     const resCount = files.length + links.length;
-    const comments = t.comments || [];
     const prio = t.priority || t.pri || 'Media';
     const own = owners(p);
     if (t.owner && !own.includes(t.owner)) own.push(t.owner);
@@ -136,17 +135,13 @@
         '<input class="tkp-title-in" value="' + esc(t.title || t.name) + '" aria-label="Título de la tarea" onchange="tkpSet(\'' + pid + '\',\'' + code + '\',\'title\',this.value)">' +
         '<button type="button" class="tkp-x" onclick="tkpClose()" title="Cerrar" aria-label="Cerrar">' + ico('x', 18) + '</button>' +
       '</div>' +
-      '<div class="tkp-ph2">' +
-        '<label class="tkp-pill st-' + slug(st) + '"><i></i>' + esc(st) + '<select onchange="tkpSet(\'' + pid + '\',\'' + code + '\',\'status\',this.value)" aria-label="Estado">' + STATUSES.map((v) => opt(v, st)).join('') + '</select></label>' +
-        '<span class="tkp-code">' + esc(t.code || '') + '</span>' +
-      '</div>' +
-      '<div class="tkp-props">' +
-        '<div class="tkp-prop">' + ico('layers', 18) + '<div><label>Proyecto</label><input value="' + esc(t.project || '') + '" placeholder="Sin proyecto" onchange="tkpSet(\'' + pid + '\',\'' + code + '\',\'project\',this.value)"></div></div>' +
-        '<div class="tkp-prop">' + ico('user', 18) + '<div><label>Responsable</label><select onchange="tkpSet(\'' + pid + '\',\'' + code + '\',\'owner\',this.value)">' + own.map((v) => opt(v, t.owner)).join('') + '</select></div></div>' +
-        '<div class="tkp-prop">' + ico('cal', 18) + '<div><label>Vencimiento</label>' +
-          '<input type="date" value="' + (isISO(t.due) ? esc(t.due) : '') + '" onchange="tkpSet(\'' + pid + '\',\'' + code + '\',\'due\',this.value)">' +
-          (!isISO(t.due) && t.due ? '<small class="tkp-hint">Ahora: ' + esc(t.due) + '</small>' : '') + '</div></div>' +
-        '<div class="tkp-prop">' + ico('flag', 18) + '<div><label>Prioridad</label><select class="prio-' + slug(prio) + '" onchange="tkpSet(\'' + pid + '\',\'' + code + '\',\'priority\',this.value)">' + PRIOS.map((v) => opt(v, prio)).join('') + '</select></div></div>' +
+      '<div class="tkp-chips">' +
+        '<label class="tkp-pill st-' + slug(st) + '" title="Estado"><i></i>' + esc(st) + '<select onchange="tkpSet(\'' + pid + '\',\'' + code + '\',\'status\',this.value)" aria-label="Estado">' + STATUSES.map((v) => opt(v, st)).join('') + '</select></label>' +
+        '<label class="tkp-chip" title="Responsable">' + ico('user', 15) + '<span>' + esc(t.owner || 'Sin asignar') + '</span><select onchange="tkpSet(\'' + pid + '\',\'' + code + '\',\'owner\',this.value)" aria-label="Responsable">' + own.map((v) => opt(v, t.owner)).join('') + '</select></label>' +
+        '<label class="tkp-chip' + (isOverdue(t) ? ' late' : '') + '" title="Vencimiento">' + ico('cal', 15) + '<span>' + esc(dueLabel(t) || 'Sin fecha') + '</span><input type="date" value="' + (isISO(t.due) ? esc(t.due) : '') + '" onclick="try{this.showPicker()}catch(e){}" onchange="tkpSet(\'' + pid + '\',\'' + code + '\',\'due\',this.value)" aria-label="Vencimiento"></label>' +
+        '<label class="tkp-chip prio-' + slug(prio) + '" title="Prioridad">' + ico('flag', 15) + '<span>' + esc(prio) + '</span><select onchange="tkpSet(\'' + pid + '\',\'' + code + '\',\'priority\',this.value)" aria-label="Prioridad">' + PRIOS.map((v) => opt(v, prio)).join('') + '</select></label>' +
+        '<label class="tkp-chip proj" title="Proyecto">' + ico('layers', 15) + '<input value="' + esc(t.project || '') + '" placeholder="Proyecto" size="' + Math.max(8, Math.min(16, String(t.project || 'Proyecto').length + 1)) + '" onchange="tkpSet(\'' + pid + '\',\'' + code + '\',\'project\',this.value)" aria-label="Proyecto"></label>' +
+        (t.code ? '<span class="tkp-code">' + esc(t.code) + '</span>' : '') +
       '</div>' +
 
       '<section class="tkp-sec"><h4>Descripción</h4>' +
@@ -175,12 +170,7 @@
           '<input id="lnk-h-' + code + '" placeholder="https://… (Drive, Figma, web, imagen o PDF)" onkeydown="if(event.key===\'Enter\'){tkpAddLink(\'' + pid + '\',\'' + code + '\')}">' +
           '<button type="button" class="tkp-btn pri" onclick="tkpAddLink(\'' + pid + '\',\'' + code + '\')">Guardar enlace</button>' +
         '</div>' +
-      '</section>' +
-
-      '<section class="tkp-sec"><h4>Comentarios' + (comments.length ? '<span class="tkp-n">' + comments.length + '</span>' : '') + '</h4>' +
-        (comments.length ? '<div class="tkp-cm-list">' + comments.map((c) => '<div class="tkp-cm"><span class="tkp-av sm">' + esc(initial(c.author)) + '</span><div><b>' + esc(c.author || '') + '</b><small>' + esc(c.date || '') + '</small><p>' + esc(c.text) + '</p></div></div>').join('') + '</div>' : '') +
-      '</section>' +
-      '<div class="tkp-cm-in">' + ico('chat', 17) + '<input id="tkp-cm-in" placeholder="Escribe un comentario…" onkeydown="if(event.key===\'Enter\'){tkpComment(\'' + pid + '\',\'' + code + '\')}"><button type="button" class="tkp-ib solid" onclick="tkpComment(\'' + pid + '\',\'' + code + '\')" title="Enviar">' + ico('send', 15) + '</button></div>';
+      '</section>';
   }
 
   // ── Lista ───────────────────────────────────────────────────────────────────────────────────
@@ -193,7 +183,6 @@
     const meta = [];
     if (cl.length) meta.push('<span title="Checklist">' + clDone + '/' + cl.length + '</span>');
     if (nres) meta.push('<span title="Recursos">' + ico('clip', 11) + nres + '</span>');
-    if ((t.comments || []).length) meta.push('<span title="Comentarios">' + ico('chat', 11) + t.comments.length + '</span>');
     return '<div class="tkp-row' + (selId === (t.code || t.id) ? ' sel' : '') + (done ? ' done' : '') + '" onclick="tkpSelect(\'' + pid + '\',\'' + code + '\')">' +
       '<button type="button" class="tkp-box lg' + (done ? ' on' : '') + '" onclick="event.stopPropagation();tkpToggleDone(\'' + pid + '\',\'' + code + '\')" title="' + (done ? 'Reabrir tarea' : 'Marcar como completada') + '" aria-label="Completar">' + (done ? ico('check', 14) : '') + '</button>' +
       '<div class="tkp-name"><span class="tkp-name-t" title="' + esc(t.title || t.name) + '">' + esc(t.title || t.name) + '</span>' + (meta.length ? '<span class="tkp-meta">' + meta.join('') + '</span>' : '') + '</div>' +
@@ -318,16 +307,6 @@
     const f = resOf(pid, code, kind, idx); if (!f) return;
     if (!confirm('¿Quitar «' + (f.name || f.label || 'este recurso') + '» de la tarea?')) return;
     keep(() => (kind === 'files' ? deleteFileItem(pid, code, idx) : deleteLinkItem(pid, code, idx)));
-  };
-  window.tkpComment = function (pid, code) {
-    const el = document.getElementById('tkp-cm-in');
-    const txt = el ? el.value.trim() : '';
-    if (!txt) return;
-    const { t } = act(pid, code); if (!t) return;
-    const now = new Date();
-    t.comments.push({ author: S.defaultUser || who(), text: txt, date: 'Hoy a las ' + String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0') });
-    keep(() => { save({ action: 'Comentario', summary: who() + ' comentó en ' + (t.code || ''), taskCode: t.code, taskName: t.name || t.title, status: t.status }); render(); });
-    refocus('tkp-cm-in');
   };
   window.tkpMenu = function (ev) {
     ev.stopPropagation();
