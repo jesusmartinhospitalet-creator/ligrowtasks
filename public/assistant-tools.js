@@ -1184,13 +1184,19 @@
     const rows = FI().INV.invoices.filter((i) => {
       if (input.status && i.status !== input.status) return false;
       if (cu && !norm(i.customer.name + ' ' + i.customer.taxId).includes(cu)) return false;
+      if (input.year && String(i.date).slice(0, 4) !== String(input.year)) return false;
+      if (input.quarter && Math.floor((Number(String(i.date).slice(5, 7)) - 1) / 3) + 1 !== Number(input.quarter)) return false;
       if (input.from && i.date < input.from) return false;
       if (input.to && i.date > input.to) return false;
       if (q && !norm([i.number, i.customer.name, i.lines.map((l) => l.description).join(' ')].join(' ')).includes(q)) return false;
       return true;
     }).sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.number).localeCompare(String(a.number)));
     const live = rows.filter((i) => i.status !== 'anulada' && i.status !== 'borrador');
-    return ok({ total: rows.length, total_billed: cents(live.reduce((n, i) => n + i.total, 0)), pending_collection: cents(rows.filter((i) => i.status === 'emitida').reduce((n, i) => n + i.total, 0)), invoices: rows.slice(0, 40).map((i) => ({ number: i.number, status: i.status, date: i.date, due_date: i.dueDate, customer: i.customer.name, subtotal: i.subtotal, vat: i.vatTotal, total: i.total })) });
+    const sum = (list, k) => cents(list.reduce((n, i) => n + (Number(i[k]) || 0), 0));
+    const periods = {};
+    live.forEach((i) => { const k = String(i.date).slice(0, 4) + ' T' + (Math.floor((Number(String(i.date).slice(5, 7)) - 1) / 3) + 1); (periods[k] = periods[k] || []).push(i); });
+    const by_period = Object.keys(periods).sort().reverse().map((k) => ({ period: k, invoices: periods[k].length, subtotal: sum(periods[k], 'subtotal'), vat: sum(periods[k], 'vatTotal'), irpf: sum(periods[k], 'irpf'), total: sum(periods[k], 'total') }));
+    return ok({ total: rows.length, totals: { subtotal: sum(live, 'subtotal'), vat: sum(live, 'vatTotal'), irpf: sum(live, 'irpf'), total: sum(live, 'total') }, by_period, total_billed: cents(live.reduce((n, i) => n + i.total, 0)), pending_collection: cents(rows.filter((i) => i.status === 'emitida').reduce((n, i) => n + i.total, 0)), invoices: rows.slice(0, 40).map((i) => ({ number: i.number, status: i.status, date: i.date, due_date: i.dueDate, customer: i.customer.name, subtotal: i.subtotal, vat: i.vatTotal, total: i.total })) });
   }
 
   async function getInvoice(input) {
