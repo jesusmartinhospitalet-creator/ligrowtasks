@@ -2432,6 +2432,25 @@ input:focus-visible,textarea:focus-visible{outline:none}
 .stat:nth-child(5){--stat-c:#16A34A}
 .dash-section-title{font-size:10.5px;font-weight:700;letter-spacing:1.8px;text-transform:uppercase;color:var(--text-3);margin:6px 2px 0}
 .dash-client{transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease}
+.stat-sub{font-size:11.5px;color:var(--text-3);font-weight:500;margin-top:-2px}
+.dash-fin-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:2px 2px -4px}
+.dash-fin-link{border:0;background:transparent;font:700 12px 'DM Sans',sans-serif;color:var(--accent-text,var(--brand));cursor:pointer;padding:2px 0}
+.dash-fin-link:hover{text-decoration:underline}
+.dash-fin-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.dash-fin-box{padding:16px 18px}
+.dash-fin-box h3{margin:0 0 8px;font-size:13px;font-weight:800;letter-spacing:-.1px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dash-fin-box h3 small{font-size:11.5px;font-weight:600;color:var(--text-3)}
+.dash-inv{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:12px;padding:9px 6px;margin:0 -6px;border-top:1px solid var(--border-2);border-radius:8px;cursor:pointer;font-size:13px}
+.dash-inv:first-of-type{border-top:0}
+.dash-inv:hover{background:var(--surface-2)}
+.dash-inv-n{font-family:'DM Mono',monospace;font-weight:600;font-size:12.5px}
+.dash-inv-c{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-2)}
+.dash-inv-t{font-family:'Space Grotesk','DM Sans',sans-serif;font-weight:700;font-variant-numeric:tabular-nums}
+.dash-inv-d{font-size:11.5px;font-weight:700;color:var(--text-3);white-space:nowrap}
+.dash-inv-d.late{color:#DC2626}
+.dash-fin-empty{font-size:12.5px;color:var(--text-3);padding:6px 0}
+.dash-fin-warn{padding:10px 14px;border-radius:12px;border:1px solid rgba(220,38,38,.3);background:var(--danger-bg,#FDECEC);color:var(--danger-fg,#C53030);font-size:12.5px}
+@media (max-width:1100px){.dash-fin-cols{grid-template-columns:1fr}}
 .dash-client:hover{transform:translateY(-2px);box-shadow:var(--shadow-md);border-color:var(--border-hover)}
 .dash-empty{font-size:12px;color:var(--text-3);padding:2px 0 2px 36px}
 .chip{padding:3px 9px;font-size:10.5px}
@@ -8002,6 +8021,42 @@ function navKanbanGlobal(){
 }
 
 // ─ NAV: Dashboard ────────────────────────────────────────────────────────────
+// Bloque de finanzas del Dashboard (solo administradores): facturación del trimestre, cobros pendientes y gasto en proveedores.
+function dashFinanzas(){
+  if(S.currentUser && S.currentUser.role!=='admin') return ''
+  const L=window.LigrowInvoicing
+  if(!L) return ''
+  if(!L.INV.loaded) L.load()
+  const st=L.stats()
+  const q=Math.floor(new Date().getMonth()/3)+1
+  const pv=DATA.find(p=>p.type==='proveedor')
+  const gastos=(pv?.orders||[]).filter(o=>{const d=String(o.orderDate||'');return d.slice(0,4)===st.year && Math.floor((Number(d.slice(5,7))-1)/3)+1===q}).reduce((n,o)=>n+(Number(o.totalAmount)||0),0)
+  const eur=n=>fmtEUR(n,true).replace(',00','')
+  const today=new Date().toISOString().slice(0,10)
+  const daysLate=d=>Math.max(1,Math.round((new Date(today)-new Date(d))/86400000))
+  const row=(i,right)=>`<div class="dash-inv" onclick="dashOpenInvoice('${i.id}')"><span class="dash-inv-n">${escapeHtml(i.number)}</span><span class="dash-inv-c">${escapeHtml(i.customer?.name||'')}</span><span class="dash-inv-t">${eur(i.total)}</span><span class="dash-inv-d ${right.late?'late':''}">${right.text}</span></div>`
+  const pend=st.pending.slice(0,5)
+  const late=new Set(st.overdue.map(i=>i.id))
+  const warn=st.error?`<div class="dash-fin-warn"><b>Facturación sin sincronizar con Supabase.</b> ${escapeHtml(st.error)} <button class="dash-fin-link" onclick="setNavView('facturas')">Abrir Facturas →</button></div>`:''
+  return `<div class="dash-fin-head"><div class="dash-section-title" style="margin:0">Finanzas · ${st.quarterLabel}</div><button class="dash-fin-link" onclick="setNavView('facturas')">Ver todas las facturas →</button></div>
+      ${warn}
+      <div class="stats">
+        <div class="stat"><div class="stat-lbl">🧾 Facturado</div><div class="stat-val">${st.loaded?eur(st.billedQuarter):'…'}</div><div class="stat-sub">${st.countQuarter} ${st.countQuarter===1?'factura':'facturas'} · base ${eur(st.billedQuarterBase)}</div></div>
+        <div class="stat"><div class="stat-lbl">✅ Cobrado</div><div class="stat-val green">${st.loaded?eur(st.paidQuarter):'…'}</div><div class="stat-sub">${eur(st.paidYear)} en ${st.year}</div></div>
+        <div class="stat" style="${st.pendingCount?'background:var(--warn-bg);border-color:var(--warn-bd)':''}"><div class="stat-lbl" style="${st.pendingCount?'color:var(--warn-fg);font-weight:700':''}">⏳ Pendiente de cobro</div><div class="stat-val" style="${st.pendingCount?'color:var(--warn-fg)':''}">${st.loaded?eur(st.pendingTotal):'…'}</div><div class="stat-sub">${st.pendingCount} por cobrar${st.overdue.length?` · <b style="color:#DC2626">${st.overdue.length} vencida${st.overdue.length===1?'':'s'}</b>`:''}</div></div>
+        <div class="stat"><div class="stat-lbl">🏛️ IVA repercutido</div><div class="stat-val">${st.loaded?eur(st.vatQuarter):'…'}</div><div class="stat-sub">${st.irpfQuarter?'IRPF retenido '+eur(st.irpfQuarter):'Este trimestre'}</div></div>
+        <div class="stat"><div class="stat-lbl">📦 Gasto en proveedores</div><div class="stat-val">${eur(gastos)}</div><div class="stat-sub">Pedidos de este trimestre</div></div>
+      </div>
+      <div class="dash-fin-cols">
+        <div class="card dash-fin-box"><h3>Pendientes de cobro <small>${st.pendingCount} en total</small></h3>${pend.length?pend.map(i=>row(i,late.has(i.id)?{late:true,text:'vencida hace '+daysLate(i.dueDate)+' d'}:{text:i.dueDate?'vence '+L.fmtDate(i.dueDate):'sin vencimiento'})).join(''):'<div class="dash-fin-empty">Nada pendiente de cobro. 🎉</div>'}</div>
+        <div class="card dash-fin-box"><h3>Últimas facturas <small><button class="dash-fin-link" onclick="setNavView('facturas');S.facTab='archivo';render()">Abrir archivo →</button></small></h3>${st.recent.length?st.recent.map(i=>row(i,{text:i.status==='cobrada'?'✓ cobrada':L.fmtDate(i.date)})).join(''):'<div class="dash-fin-empty">Todavía no hay facturas.</div>'}</div>
+      </div>`
+}
+function dashOpenInvoice(id){
+  setNavView('facturas')
+  setTimeout(()=>{ try{ window.LigrowInvoicing.ui.view(id) }catch(e){} },60)
+}
+
 function navDashboard(){
   const clientes = DATA.filter(p=>p.type==='cliente')
   const allTasks = clientes.flatMap(p=>(p.tasks||[]).map(t=>({...t,clientName:p.name,clientColor:p.color})))
@@ -8019,6 +8074,8 @@ function navDashboard(){
       </div>
     </div>
     <div class="ct">
+      ${dashFinanzas()}
+      <div class="dash-section-title">Trabajo</div>
       <div class="stats">
         <div class="stat"><div class="stat-lbl">🏢 Clientes activos</div><div class="stat-val">${clientes.length}</div></div>
         <div class="stat"><div class="stat-lbl">📋 Sin empezar</div><div class="stat-val">${sinEmpezar.length}</div></div>

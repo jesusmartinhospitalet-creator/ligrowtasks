@@ -211,14 +211,37 @@ function invoiceFromRow(r) {
   };
 }
 
+// ── Archivos adjuntos (PDF original, justificante de cobro…) ───────────────────────────────────────────
+const FILE_KINDS = ['factura', 'justificante', 'otro'];
+const FILE_MIMES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+const MAX_FILE_BYTES = 3 * 1024 * 1024; // el cuerpo de una petición en Vercel admite ~4,5 MB
+const MAX_FILES_PER_INVOICE = 10;
+
+function cleanFile(invoiceId, id, input) {
+  checkId(invoiceId);
+  checkId(id);
+  if (!isObj(input)) throw new InvoicingError(400, 'invalid_request', 'Archivo no válido.');
+  const match = /^data:([a-z0-9.+/-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(String(input.data || ''));
+  if (!match) throw new InvoicingError(400, 'invalid_request', 'El archivo no tiene contenido.');
+  const mime = match[1].toLowerCase();
+  if (!FILE_MIMES.includes(mime)) throw new InvoicingError(400, 'invalid_request', 'Solo se admiten PDF o imágenes (JPG, PNG, WebP).');
+  const bytes = Math.floor((match[2].replace(/\s/g, '').length * 3) / 4);
+  if (bytes > MAX_FILE_BYTES) throw new InvoicingError(413, 'file_too_large', 'El archivo pesa más de 3 MB.');
+  const name = text(input.name, 200) || 'archivo';
+  const kind = FILE_KINDS.includes(input.kind) ? input.kind : 'otro';
+  return { id, invoice_id: invoiceId, kind, name, mime, size: bytes, data: String(input.data) };
+}
+
+const fileFromRow = (r) => ({ id: r.id, invoiceId: r.invoice_id, kind: r.kind, name: r.name, mime: r.mime, size: Number(r.size) || 0, createdAt: r.created_at });
+
 // ── Errores de Supabase ───────────────────────────────────────────────────────────────────────────────
-const MIGRATION = 'database/migrations/20261124_invoicing.sql';
+const MIGRATION = 'database/migrations/20261210_invoicing_complete.sql';
 
 function mapSupabaseError(error, context) {
   if (!error) return null;
   const msg = String(error.message || '');
   if (error.code === '42P01' || error.code === 'PGRST205' || /could not find the table|does not exist|schema cache/i.test(msg)) {
-    return new InvoicingError(503, 'storage_not_ready', 'Faltan las tablas de facturación en Supabase. Ejecuta ' + MIGRATION + ' en Supabase → SQL Editor.');
+    return new InvoicingError(503, 'storage_not_ready', 'Faltan tablas de facturación en Supabase (o su API aún no las ve). Ejecuta ' + MIGRATION + ' en Supabase → SQL Editor y vuelve a probar.');
   }
   if (error.code === '23505') return new InvoicingError(409, 'duplicate_number', 'Ya existe una factura con ese número' + (context && context.number ? ' (' + context.number + ')' : '') + '.');
   if (error.code === '23514') return new InvoicingError(400, 'invalid_request', 'Los datos no cumplen las restricciones de la base de datos: ' + msg);
@@ -253,12 +276,42 @@ function supabaseStore(client) {
       }
       return must(res, { number: row.number });
     },
-    async deleteInvoice(id) { must(await client.from('invoices').delete().eq('id', id)); }
+    async deleteInvoice(id) { must(await client.from('invoices').delete().eq('id', id)); },
+    // Archivos: si la tabla invoice_files aún no existe, el resto de la facturación sigue funcionando.
+    async files() {
+      const r = await client.from('invoice_files').select('id, invoice_id, kind, name, mime, size, created_at').order('created_at', { ascending: true });
+      if (r.error) {
+        const e = mapSupabaseError(r.error);
+        if (e && e.code === 'storage_not_ready') return { rows: [], ready: false };
+        throw e;
+      }
+      return { rows: r.data || [], ready: true };
+    },
+    async countFiles(invoiceId) {
+      const r = await client.from('invoice_files').select('id', { count: 'exact', head: true }).eq('invoice_id', invoiceId);
+      must(r);
+      return r.count || 0;
+    },
+    async saveFile(row) {
+      const res = await client.from('invoice_files').upsert(row, { onConflict: 'id' }).select('id, invoice_id, kind, name, mime, size, created_at').single();
+      if (res.error && res.error.code === '23503') throw new InvoicingError(404, 'not_found', 'La factura todavía no está guardada en Supabase: guárdala primero y vuelve a adjuntar el archivo.');
+      return must(res);
+    },
+    async getFile(id) { return must(await client.from('invoice_files').select('*').eq('id', id).maybeSingle()); },
+    async deleteFile(id) { must(await client.from('invoice_files').delete().eq('id', id)); },
+    async diagnose() {
+      const tables = {};
+      for (const t of ['invoice_settings', 'invoice_customers', 'invoices', 'invoice_files']) {
+        const r = await client.from(t).select('*', { count: 'exact', head: true });
+        tables[t] = r.error ? { ok: false, error: String(r.error.message || r.error.code || 'error') } : { ok: true, rows: r.count || 0 };
+      }
+      return tables;
+    }
   };
 }
 
 function memoryStore() {
-  const db = { settings: null, customers: new Map(), invoices: new Map() };
+  const db = { settings: null, customers: new Map(), invoices: new Map(), files: new Map() };
   const now = () => new Date().toISOString();
   return {
     kind: 'memory',
@@ -278,7 +331,24 @@ function memoryStore() {
       db.invoices.set(row.id, out);
       return out;
     },
-    async deleteInvoice(id) { db.invoices.delete(id); }
+    async deleteInvoice(id) {
+      db.invoices.delete(id);
+      for (const [fid, f] of db.files) if (f.invoice_id === id) db.files.delete(fid);
+    },
+    async files() { return { rows: [...db.files.values()].map(({ data, ...meta }) => meta), ready: true }; },
+    async countFiles(invoiceId) { return [...db.files.values()].filter((f) => f.invoice_id === invoiceId).length; },
+    async saveFile(row) {
+      if (!db.invoices.has(row.invoice_id)) throw new InvoicingError(404, 'not_found', 'La factura todavía no está guardada en el servidor.');
+      const out = { created_at: now(), ...row };
+      db.files.set(row.id, out);
+      const { data, ...meta } = out;
+      return meta;
+    },
+    async getFile(id) { return db.files.get(id) || null; },
+    async deleteFile(id) { db.files.delete(id); },
+    async diagnose() {
+      return { invoice_settings: { ok: true, rows: db.settings ? 1 : 0 }, invoice_customers: { ok: true, rows: db.customers.size }, invoices: { ok: true, rows: db.invoices.size }, invoice_files: { ok: true, rows: db.files.size } };
+    }
   };
 }
 
@@ -289,8 +359,11 @@ function createInvoicingService(client) {
     storage: store.kind,
     async getAll() {
       const { settings, customers, invoices } = await store.all();
+      const files = await store.files();
       return {
         storage: store.kind,
+        filesReady: files.ready,
+        files: files.rows.map(fileFromRow),
         settings: settingsFromRow(settings),
         customers: customers.map(customerFromRow).sort((a, b) => a.name.localeCompare(b.name)),
         invoices: (store.kind === 'memory' ? sorted(invoices) : invoices).map(invoiceFromRow)
@@ -300,7 +373,28 @@ function createInvoicingService(client) {
     async saveCustomer(id, input) { return customerFromRow(await store.saveCustomer(cleanCustomer(id, input))); },
     async deleteCustomer(id) { await store.deleteCustomer(checkId(id)); },
     async saveInvoice(id, input) { return invoiceFromRow(await store.saveInvoice(cleanInvoice(id, input))); },
-    async deleteInvoice(id) { await store.deleteInvoice(checkId(id)); }
+    async deleteInvoice(id) { await store.deleteInvoice(checkId(id)); },
+    async saveFile(invoiceId, id, input) {
+      const row = cleanFile(invoiceId, id, input);
+      if ((await store.countFiles(invoiceId)) >= MAX_FILES_PER_INVOICE) {
+        const known = await store.getFile(id);
+        if (!known) throw new InvoicingError(400, 'too_many_files', 'Una factura admite hasta ' + MAX_FILES_PER_INVOICE + ' archivos.');
+      }
+      return fileFromRow(await store.saveFile(row));
+    },
+    async getFile(id) {
+      const row = await store.getFile(checkId(id));
+      if (!row) throw new InvoicingError(404, 'not_found', 'No se encuentra el archivo.');
+      return { id: row.id, name: row.name, mime: row.mime, data: row.data };
+    },
+    async deleteFile(id) { await store.deleteFile(checkId(id)); },
+    /** Comprueba cada tabla y dice qué falta (para mostrarlo en pantalla en lugar de un error genérico). */
+    async diagnose() {
+      let tables;
+      try { tables = await store.diagnose(); } catch (error) { throw error instanceof InvoicingError ? error : new InvoicingError(500, 'storage_error', String(error && error.message || error)); }
+      const missing = Object.keys(tables).filter((t) => !tables[t].ok);
+      return { storage: store.kind, ok: !missing.length, tables, missing, migration: MIGRATION };
+    }
   };
 }
 
@@ -314,4 +408,4 @@ function getInvoicingService() {
   return defaultService;
 }
 
-module.exports = { createInvoicingService, getInvoicingService, InvoicingError, cleanInvoice, cleanSettings, cleanCustomer, STATUSES };
+module.exports = { MIGRATION, createInvoicingService, getInvoicingService, InvoicingError, cleanInvoice, cleanSettings, cleanCustomer, STATUSES };

@@ -336,8 +336,8 @@ const defs = [
   {
     name: 'list_invoices',
     risk: 'read',
-    description: 'Lista las facturas emitidas con su número, cliente, importes y estado.',
-    properties: { query: text('Texto a buscar en número, cliente o concepto'), customer: text('Cliente'), status: INVOICE_STATUS, from: date('Desde'), to: date('Hasta') }
+    description: 'Lista las facturas emitidas con su número, cliente, importes y estado. Devuelve además los totales (base, IVA, IRPF, total) y un resumen por trimestre. «Abonadas» = estado cobrada.',
+    properties: { query: text('Texto a buscar en número, cliente o concepto'), customer: text('Cliente'), status: INVOICE_STATUS, year: num('Año (p. ej. 2026)'), quarter: num('Trimestre 1-4 (junto con year). Es el trimestre natural de la fecha de la factura: octubre-diciembre = 4'), from: date('Desde'), to: date('Hasta') }
   },
   { name: 'get_invoice', risk: 'read', description: 'Detalle completo de una factura: líneas, base, IVA, total, vencimiento y estado.', properties: { invoice: text('Número (F-2026-0001) o id') }, required: ['invoice'] },
   {

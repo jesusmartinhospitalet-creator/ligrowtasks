@@ -29,11 +29,14 @@
   });
 
   // storage: 'supabase' | 'memory' (solo desarrollo local) | '' (aún sin saber) · error: último fallo al guardar/cargar
-  const INV = { invoices: [], customers: [], settings: defaultSettings(), loaded: false, storage: '', error: '' };
+  const INV = { invoices: [], customers: [], settings: defaultSettings(), loaded: false, storage: '', error: '', errorCode: '', files: [], filesReady: true };
   let saveChain = Promise.resolve(true);
   let loadPromise = null;
   // Lo último que se sabe que tiene el servidor (id → JSON) para enviar solo lo que cambia.
-  const synced = { invoices: new Map(), customers: new Map(), settings: '' };
+  // Se guarda también en el navegador: así, al recargar, solo cuenta como «pendiente» lo que de verdad se editó sin
+  // llegar a Supabase (y no se vuelven a subir copias antiguas que ya se borraron en el servidor).
+  const SYNC_KEY = 'ligrow_invoicing_synced_v1';
+  const synced = { invoices: new Map(), customers: new Map(), settings: '', known: false };
 
   const esc = (v) => (typeof escapeHtml === 'function' ? escapeHtml(String(v == null ? '' : v)) : String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const norm = (v) => String(v == null ? '' : v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -61,6 +64,21 @@
     if (raw) applyPayload(JSON.parse(raw));
   } catch (e) { /* sin copia local */ }
 
+  try {
+    const raw = localStorage.getItem(SYNC_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      synced.invoices = new Map(p.invoices || []);
+      synced.customers = new Map(p.customers || []);
+      synced.settings = p.settings || '';
+      synced.known = true;
+    }
+  } catch (e) { /* sin registro local */ }
+
+  function persistSynced() {
+    try { localStorage.setItem(SYNC_KEY, JSON.stringify({ invoices: [...synced.invoices], customers: [...synced.customers], settings: synced.settings })); } catch (e) { /* */ }
+  }
+
   function saveLocal() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(payload())); } catch (e) { /* almacenamiento lleno o bloqueado */ }
   }
@@ -69,7 +87,15 @@
     synced.invoices = new Map(INV.invoices.map((i) => [i.id, sig(i)]));
     synced.customers = new Map(INV.customers.map((c) => [c.id, sig(c)]));
     synced.settings = sig(INV.settings);
+    synced.known = true;
+    persistSynced();
   }
+
+  const pendingChanges = () => INV.invoices.some((i) => synced.invoices.get(i.id) !== sig(i)) ||
+    INV.customers.some((c) => synced.customers.get(c.id) !== sig(c)) ||
+    synced.settings !== sig(INV.settings) ||
+    [...synced.invoices.keys()].some((id) => !INV.invoices.some((i) => i.id === id)) ||
+    [...synced.customers.keys()].some((id) => !INV.customers.some((c) => c.id === id));
 
   async function call(method, path, body) {
     let res;
@@ -87,7 +113,8 @@
   async function flush() {
     if (window.location.protocol === 'file:') return true;
     const errors = [];
-    const run = async (promise, onOk) => { const r = await promise; if (r.ok) onOk(r); else errors.push(r.message); return r.ok; };
+    let errorCode = '';
+    const run = async (promise, onOk) => { const r = await promise; if (r.ok) onOk(r); else { errors.push(r.message); errorCode = errorCode || r.code || ''; } return r.ok; };
     for (const c of INV.customers) {
       const s = sig(c);
       if (synced.customers.get(c.id) !== s) await run(call('PUT', '/customers/' + encodeURIComponent(c.id), c), () => synced.customers.set(c.id, s));
@@ -107,6 +134,8 @@
       if (!INV.customers.some((c) => c.id === id)) await run(call('DELETE', '/customers/' + encodeURIComponent(id)), () => synced.customers.delete(id));
     }
     INV.error = errors[0] || '';
+    INV.errorCode = errors.length ? errorCode : '';
+    persistSynced();
     return !errors.length;
   }
 
@@ -123,28 +152,41 @@
     if (loadPromise && !force) return loadPromise;
     loadPromise = (async () => {
       await saveChain.catch(() => false);
-      const pending = INV.invoices.some((i) => synced.invoices.get(i.id) !== sig(i)) || INV.customers.some((c) => synced.customers.get(c.id) !== sig(c)) || synced.settings !== sig(INV.settings);
       const r = await call('GET', '');
       INV.loaded = true;
       if (!r.ok) {
-        if (r.status !== 401 && r.status !== 403) INV.error = r.message;
+        if (r.status !== 401 && r.status !== 403) { INV.error = r.message; INV.errorCode = r.code || ''; }
         refreshView();
         return;
       }
       INV.storage = r.data.storage || '';
+      INV.files = Array.isArray(r.data.files) ? r.data.files : [];
+      INV.filesReady = r.data.filesReady !== false;
+      // Primera vez con este control: manda el servidor. Lo que solo existiera en este navegador se guarda aparte.
+      if (!synced.known) {
+        const serverIds = new Set((r.data.invoices || []).map((i) => i.id));
+        const orphans = INV.invoices.filter((i) => !serverIds.has(i.id));
+        if (orphans.length) { try { localStorage.setItem('ligrow_invoicing_backup_v1', JSON.stringify({ at: new Date().toISOString(), invoices: orphans })); } catch (e) { /* */ } }
+      }
+      const pending = synced.known && pendingChanges();
       if (pending) { await flush(); refreshView(); return; } // hay cambios locales sin enviar: se conservan
       const before = sig(payload());
-      applyPayload({ invoices: r.data.invoices, customers: r.data.customers, settings: r.data.settings });
+      // Ajustes rellenados en este navegador mientras el servidor no guardaba: no se pisan con unos vacíos.
+      const serverSettings = r.data.settings || {};
+      const keepLocalSettings = !serverSettings.companyName && !!INV.settings.companyName;
+      applyPayload({ invoices: r.data.invoices, customers: r.data.customers, settings: keepLocalSettings ? INV.settings : serverSettings });
       markSynced();
+      if (keepLocalSettings) { synced.settings = ''; await flush(); }
       saveLocal();
       INV.error = '';
+      INV.errorCode = '';
       if (sig(payload()) !== before || INV.storage === 'memory') refreshView();
     })().catch(() => { INV.loaded = true; }).finally(() => { setTimeout(() => { loadPromise = null; }, 4000); });
     return loadPromise;
   }
 
   function refreshView() {
-    if (typeof S !== 'undefined' && S.navView === 'facturas' && !overlay) render();
+    if (typeof S !== 'undefined' && (S.navView === 'facturas' || S.navView === 'dashboard') && !overlay) render();
   }
   function refreshBanner() {
     if (typeof S !== 'undefined' && S.navView === 'facturas' && !overlay) render();
@@ -443,7 +485,10 @@
     coins: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>',
     check: '<circle cx="12" cy="12" r="10"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/>',
     clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
-    file: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>'
+    file: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>',
+    clip: '<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+    archive: '<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/>'
   };
 
   const tabBtn = (id, label, count) => '<button class="tab ' + ((S.facTab || 'facturas') === id ? 'on' : '') + '" onclick="LigrowInvoicing.ui.tab(\'' + id + '\')">' + label + (count != null ? ' <span class="inv-count">' + count + '</span>' : '') + '</button>';
@@ -480,6 +525,120 @@
       '<label class="ped-sel"><b>Estado:</b><select onchange="S.facStatus=this.value;render()"><option value="">Todos</option>' + STATUSES.map((s) => '<option value="' + s + '"' + (st === s ? ' selected' : '') + '>' + STATUS_LABEL[s] + '</option>').join('') + '</select>' + ico(ICO.chev, 16).replace('class="oi"', 'class="oi chev"') + '</label></div>' + body;
   }
 
+
+  // ── Archivo: facturas ordenadas por año y trimestre (con totales para la gestoría) ───────────────────────
+  const QN = ['1.er trimestre', '2.º trimestre', '3.er trimestre', '4.º trimestre'];
+  const QM = ['ene–mar', 'abr–jun', 'jul–sep', 'oct–dic'];
+  const qOf = (iso) => Math.floor((Number(String(iso).slice(5, 7)) - 1) / 3) + 1;
+  const yOf = (iso) => String(iso).slice(0, 4);
+  const sumOf = (rows, k) => r2(rows.reduce((n, i) => n + (Number(i[k]) || 0), 0));
+  const numCmp = (a, b) => String(b).localeCompare(String(a), undefined, { numeric: true });
+  const ARC_STATUS = [['cobrada', 'Cobradas (abonadas)'], ['emitida', 'Pendientes de cobro'], ['todas', 'Todas'], ['anulada', 'Anuladas']];
+
+  function arcStatusMatch(i, st) {
+    if (st === 'todas') return i.status !== 'anulada' && i.status !== 'borrador';
+    return i.status === st;
+  }
+  const filesOf = (id) => INV.files.filter((f) => f.invoiceId === id);
+
+  /** Facturas del archivo según los filtros actuales, ya ordenadas. */
+  function arcRows(opts) {
+    const o = opts || {};
+    const st = S.facArcStatus || 'cobrada';
+    const q = norm(S.facArcSearch);
+    let rows = INV.invoices.filter((i) => arcStatusMatch(i, st) && (!q || norm([i.number, i.customer && i.customer.name, i.customer && i.customer.taxId, i.lines.map((l) => l.description).join(' ')].join(' ')).includes(q)));
+    const years = {};
+    rows.forEach((i) => { const y = yOf(i.date); (years[y] = years[y] || { n: 0, q: {} }).n += 1; years[y].q[qOf(i.date)] = (years[y].q[qOf(i.date)] || 0) + 1; });
+    const yearList = Object.keys(years).sort().reverse();
+    let selYear = S.facArcYear && years[S.facArcYear] ? S.facArcYear : '';
+    let selQ = selYear && S.facArcQuarter && years[selYear].q[S.facArcQuarter] ? Number(S.facArcQuarter) : 0;
+    if (!o.ignorePeriod) {
+      if (selYear) rows = rows.filter((i) => yOf(i.date) === selYear);
+      if (selQ) rows = rows.filter((i) => qOf(i.date) === selQ);
+    }
+    rows = rows.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)) || numCmp(a.number, b.number));
+    return { rows, years, yearList, selYear, selQ, st };
+  }
+
+  const money = (n) => eur(n).replace(',00', '');
+  const totalsLine = (rows) => '<b>' + rows.length + '</b> ' + (rows.length === 1 ? 'factura' : 'facturas') + ' · Base <b>' + money(sumOf(rows, 'subtotal')) + '</b> · IVA <b>' + money(sumOf(rows, 'vatTotal')) + '</b>' + (sumOf(rows, 'irpf') ? ' · IRPF <b>−' + money(sumOf(rows, 'irpf')) + '</b>' : '') + ' · Total <b>' + money(sumOf(rows, 'total')) + '</b>';
+
+  function arcRow(i) {
+    const n = filesOf(i.id).length;
+    const cobro = i.status === 'cobrada' ? (i.paidDate ? 'Cobrada ' + fmtDate(i.paidDate) : 'Cobrada') : null;
+    return '<div class="inv-row" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')"><div class="inv-num-c">' + esc(i.number) + '</div><div>' + fmtDate(i.date) + '</div><div class="inv-cust">' + esc(i.customer.name) + '<small>' + esc(i.customer.taxId) + '</small></div>' +
+      '<div class="inv-desc">' + esc(i.lines.map((l) => l.description).join(' · ')) + (n ? ' <span class="inv-clip" title="' + n + ' archivo(s) adjunto(s)">' + ico(ICO.clip, 13) + n + '</span>' : '') + '</div>' +
+      '<div class="r">' + eur(i.subtotal) + '</div><div class="r">' + eur(i.vatTotal) + '</div><div class="r inv-total">' + eur(i.total) + '</div>' +
+      '<div class="c">' + (cobro ? '<span class="inv-paid-d">' + ico(ICO.check, 14) + esc(cobro.replace('Cobrada', '').trim() || 'Cobrada') + '</span>' : statusPill(i.status)) + '</div>' +
+      '<div class="r inv-acts" onclick="event.stopPropagation()"><button class="ord-btn" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')">' + ico(ICO.eye) + 'Ver</button><button class="ord-btn ord-kebab" title="Imprimir / guardar PDF" onclick="LigrowInvoicing.print(\'' + i.id + '\')">' + ico(ICO.print) + '</button></div></div>';
+  }
+
+  function archiveTab() {
+    const a = arcRows();
+    const { rows, years, yearList, selYear, selQ, st } = a;
+    const sel = (label, inner, onchange, extra) => '<label class="ped-sel' + (extra && extra.disabled ? ' disabled' : '') + '"' + (extra && extra.title ? ' title="' + esc(extra.title) + '"' : '') + '><b>' + label + ':</b><select onchange="' + onchange + '"' + (extra && extra.disabled ? ' disabled' : '') + '>' + inner + '</select>' + ico(ICO.chev, 16).replace('class="oi"', 'class="oi chev"') + '</label>';
+    const yearOpts = '<option value="">Todos</option>' + yearList.map((y) => '<option value="' + y + '"' + (y === selYear ? ' selected' : '') + '>' + y + ' (' + years[y].n + ')</option>').join('');
+    const qOpts = selYear ? '<option value="">Todo el año</option>' + [1, 2, 3, 4].filter((n) => years[selYear].q[n]).map((n) => '<option value="' + n + '"' + (n === selQ ? ' selected' : '') + '>' + QN[n - 1] + ' · ' + QM[n - 1] + ' (' + years[selYear].q[n] + ')</option>').join('') : '<option value="">Elige un año</option>';
+    const stOpts = ARC_STATUS.map(([v, l]) => '<option value="' + v + '"' + (v === st ? ' selected' : '') + '>' + l + '</option>').join('');
+    const period = selYear ? (selQ ? QN[selQ - 1] + ' ' + selYear : 'Año ' + selYear) : 'Todos los años';
+
+    const cards = '<div class="pedidos-stats">' +
+      '<div class="pk ' + (st === 'emitida' ? 'amber' : 'green') + '"><div class="pk-body"><div class="pk-lbl">' + ico(ICO.coins, 18) + (st === 'cobrada' ? 'Total cobrado' : st === 'emitida' ? 'Pendiente de cobro' : 'Total facturado') + '</div><div class="pk-val">' + money(sumOf(rows, 'total')) + '</div><div class="pk-sub">' + rows.length + (rows.length === 1 ? ' factura' : ' facturas') + ' · ' + period + '</div></div></div>' +
+      '<div class="pk neutral"><div class="pk-body"><div class="pk-lbl">' + ico(ICO.file, 18) + 'Base imponible</div><div class="pk-val">' + money(sumOf(rows, 'subtotal')) + '</div><div class="pk-sub">Sin IVA</div></div></div>' +
+      '<div class="pk neutral"><div class="pk-body"><div class="pk-lbl">' + ico(ICO.file, 18) + 'IVA repercutido</div><div class="pk-val">' + money(sumOf(rows, 'vatTotal')) + '</div><div class="pk-sub">Para el modelo 303</div></div></div>' +
+      '<div class="pk amber"><div class="pk-body"><div class="pk-lbl">' + ico(ICO.file, 18) + 'IRPF retenido</div><div class="pk-val">' + money(sumOf(rows, 'irpf')) + '</div><div class="pk-sub">Retenciones en tus facturas</div></div></div></div>';
+
+    const toolbar = '<div class="pedidos-toolbar"><div class="ped-search">' + ico(ICO.search) + '<input id="inv-arc-search" type="text" placeholder="Buscar por número, cliente, NIF o concepto…" value="' + esc(S.facArcSearch || '') + '" oninput="LigrowInvoicing.ui.arcSearch(this)" autocomplete="off"></div>' +
+      sel('Estado', stOpts, 'LigrowInvoicing.ui.arcStatus(this.value)') +
+      sel('Año', yearOpts, 'LigrowInvoicing.ui.arcYear(this.value)') +
+      sel('Trimestre', qOpts, 'LigrowInvoicing.ui.arcQuarter(this.value)', selYear ? null : { disabled: true, title: 'Elige primero un año' }) +
+      '<button class="pedidos-btn-primary" style="height:42px" onclick="LigrowInvoicing.ui.csv()" title="Descargar estas facturas en CSV (para Excel o tu gestoría)"' + (rows.length ? '' : ' disabled') + '>' + ico(ICO.download) + 'Descargar CSV</button></div>';
+
+    let body;
+    if (!rows.length) {
+      body = '<div class="pedidos-empty"><div class="pedidos-empty-ico">' + ico(ICO.archive, 30) + '</div><div class="pedidos-empty-title">' + (st === 'cobrada' && !INV.invoices.some((i) => i.status === 'cobrada') ? 'Aún no hay facturas cobradas' : 'No hay facturas con esos filtros') + '</div><div class="pedidos-empty-desc">' + (st === 'cobrada' ? 'Cuando marques una factura como cobrada (o se lo pidas al asistente) se archivará aquí, ordenada por año y trimestre.' : 'Prueba con otro estado, año o búsqueda.') + '</div></div>';
+    } else {
+      const head = '<div class="inv-row inv-head-row"><div>Nº</div><div>Fecha</div><div>Cliente</div><div>Concepto</div><div class="r">Base</div><div class="r">IVA</div><div class="r">Total</div><div class="c">Cobro</div><div class="r">Acciones</div></div>';
+      let html = '';
+      let lastYear = '';
+      // Se agrupa en orden: año (si se ven varios) → trimestre
+      const groups = [];
+      rows.forEach((i) => {
+        const key = yOf(i.date) + '-' + qOf(i.date);
+        if (!groups.length || groups[groups.length - 1].key !== key) groups.push({ key, y: yOf(i.date), q: qOf(i.date), rows: [] });
+        groups[groups.length - 1].rows.push(i);
+      });
+      groups.forEach((g) => {
+        if (!selYear && g.y !== lastYear) {
+          const yr = rows.filter((i) => yOf(i.date) === g.y);
+          html += '<div class="inv-grp inv-grp-y"><div class="inv-grp-t">' + g.y + '</div><div class="inv-grp-s">' + totalsLine(yr) + '</div></div>';
+          lastYear = g.y;
+        }
+        html += '<div class="inv-grp"><div class="inv-grp-t">' + QN[g.q - 1] + ' ' + g.y + ' <small>' + QM[g.q - 1] + '</small></div><div class="inv-grp-s">' + totalsLine(g.rows) + '</div></div>' + g.rows.map(arcRow).join('');
+      });
+      body = '<div class="inv-table inv-arc">' + head + html + '</div>';
+    }
+    return cards + toolbar + body;
+  }
+
+  function csvDownload() {
+    const { rows } = arcRows();
+    if (!rows.length) return;
+    const cell = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+    const n = (v) => String(r2(v).toFixed(2)).replace('.', ',');
+    const head = ['Número', 'Fecha', 'Trimestre', 'Cliente', 'NIF cliente', 'Concepto', 'Base imponible', 'IVA', 'IRPF', 'Total', 'Estado', 'Fecha de cobro'];
+    const lines = rows.map((i) => [i.number, fmtDate(i.date), yOf(i.date) + ' T' + qOf(i.date), i.customer.name, i.customer.taxId, i.lines.map((l) => l.description).join(' · '), n(i.subtotal), n(i.vatTotal), n(i.irpf), n(i.total), STATUS_LABEL[i.status], fmtDate(i.paidDate)].map(cell).join(';'));
+    lines.push(['TOTAL', '', '', '', '', '', n(sumOf(rows, 'subtotal')), n(sumOf(rows, 'vatTotal')), n(sumOf(rows, 'irpf')), n(sumOf(rows, 'total')), '', ''].map(cell).join(';'));
+    const blob = new Blob(['﻿' + [head.map(cell).join(';')].concat(lines).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const { selYear, selQ, st } = arcRows();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'facturas-' + (st === 'todas' ? 'todas' : st === 'cobrada' ? 'cobradas' : st === 'emitida' ? 'pendientes' : 'anuladas') + (selYear ? '-' + selYear + (selQ ? '-T' + selQ : '') : '') + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
   function customersTab() {
     const rows = INV.customers.map((c) => '<div class="inv-row cus" onclick="LigrowInvoicing.ui.customer(\'' + c.id + '\')"><div class="inv-cust">' + esc(c.name) + '<small>' + esc(c.taxId) + '</small></div><div>' + esc([c.address, c.postalCode, c.city].filter(Boolean).join(', ')) + '</div><div>' + esc(c.email || '') + '</div><div>' + INV.invoices.filter((i) => i.customerId === c.id).length + ' facturas</div><div class="r" onclick="event.stopPropagation()"><button class="ord-btn" onclick="LigrowInvoicing.ui.customer(\'' + c.id + '\')">' + ico(ICO.edit) + 'Editar</button></div></div>').join('');
     return '<div class="pedidos-toolbar"><div style="flex:1;font-size:13px;color:var(--text-2)">Personas y empresas a las que facturas. Sus datos fiscales salen en cada factura.</div><button class="pedidos-btn-primary" onclick="LigrowInvoicing.ui.customer()">' + ico(ICO.plus) + 'Nuevo cliente</button></div>' +
@@ -508,19 +667,46 @@
 
   /** Aviso de estado del guardado (Supabase). */
   function storageBanner() {
-    if (INV.error) return '<div class="inv-banner err"><b>No se ha guardado en Supabase.</b> ' + esc(INV.error) + '</div>';
+    const notReady = INV.errorCode === 'storage_not_ready' || /faltan tablas|tablas de facturaci/i.test(INV.error || '');
+    if (INV.error) return '<div class="inv-banner err"><b>No se ha guardado en Supabase.</b> ' + esc(INV.error) + ' <button class="inv-link" onclick="LigrowInvoicing.ui.diagnose()">' + (notReady ? 'Ver qué falta y cómo arreglarlo' : 'Diagnosticar') + '</button></div>';
     if (INV.storage === 'memory') return '<div class="inv-banner warn"><b>Guardado temporal.</b> El servidor no tiene Supabase configurado: lo que hagas aquí se pierde al reiniciarlo.</div>';
+    if (INV.loaded && INV.storage === 'supabase' && INV.filesReady === false) return '<div class="inv-banner warn"><b>Falta la tabla de archivos adjuntos.</b> Las facturas se guardan bien, pero para adjuntar PDF hay que ejecutar un SQL. <button class="inv-link" onclick="LigrowInvoicing.ui.diagnose()">Ver cómo</button></div>';
     return '';
+  }
+
+  const syncBadge = () => {
+    if (!INV.loaded) return '<span class="inv-sync">Comprobando…</span>';
+    if (INV.error) return '<span class="inv-sync bad"><i></i>Sin sincronizar</span>';
+    if (INV.storage === 'memory') return '<span class="inv-sync warn"><i></i>Temporal</span>';
+    return '<span class="inv-sync ok"><i></i>Guardado en Supabase</span>';
+  };
+
+  /** Pantalla de diagnóstico: qué tablas existen y el SQL para crear las que faltan. */
+  async function diagnose() {
+    openOverlay('<div class="inv-bar"><div><div class="inv-bar-t">Estado de Supabase</div><div class="inv-bar-s">Comprobando las tablas de facturación…</div></div><div class="inv-bar-a"><button class="inv-x" onclick="LigrowInvoicing.ui.close()" aria-label="Cerrar">×</button></div></div><div class="inv-scroll inv-form" id="inv-diag"><p>Un momento…</p></div>');
+    const [d, sql] = await Promise.all([call('GET', '/diagnose'), fetch(API + '/schema.sql', { credentials: 'same-origin' }).then((r) => (r.ok ? r.text() : '')).catch(() => '')]);
+    const box = document.getElementById('inv-diag');
+    if (!box) return;
+    if (!d.ok) { box.innerHTML = '<div class="inv-banner err">' + esc(d.message) + '</div>'; return; }
+    const t = d.data.tables || {};
+    const names = { invoice_settings: 'Ajustes del emisor', invoice_customers: 'Clientes de facturación', invoices: 'Facturas', invoice_files: 'Archivos adjuntos' };
+    const rows = Object.keys(t).map((k) => '<div class="inv-diag-r ' + (t[k].ok ? 'ok' : 'bad') + '"><span>' + (t[k].ok ? '✓' : '✗') + '</span><div><b>' + esc(names[k] || k) + '</b> <code>' + k + '</code><small>' + (t[k].ok ? t[k].rows + ' registro(s)' : esc(t[k].error)) + '</small></div></div>').join('');
+    box.innerHTML = '<div class="inv-diag">' + rows + '</div>' +
+      (d.data.ok ? '<p class="inv-diag-ok">Todas las tablas responden correctamente. Si algo no se guarda, ciérralo y vuelve a intentarlo; si sigue fallando, copia el mensaje rojo y envíamelo.</p>'
+        : '<p><b>Cómo arreglarlo (1 minuto):</b></p><ol class="inv-diag-steps"><li>Abre <b>Supabase → SQL Editor → New query</b>.</li><li>Pulsa «Copiar SQL», pégalo y dale a <b>Run</b>. Es seguro repetirlo: solo crea lo que falta y no toca tus datos.</li><li>Vuelve aquí y pulsa «Comprobar de nuevo».</li></ol>' +
+          '<div class="inv-actions" style="justify-content:flex-start;margin:6px 0 10px"><button class="modal-ok" onclick="LigrowInvoicing.ui.copySql()">Copiar SQL</button><button class="modal-cancel" onclick="LigrowInvoicing.ui.diagnose()">Comprobar de nuevo</button></div>' +
+          '<textarea class="modal-in inv-sql" id="inv-sql" readonly rows="8">' + esc(sql || ('El SQL está en ' + d.data.migration + ' del repositorio.')) + '</textarea>');
+    if (d.data.ok) { INV.error = ''; INV.errorCode = ''; load(true); }
   }
 
   function nav() {
     if (!INV.loaded && isAdmin()) load();
     if (!isAdmin()) return '<div class="mn"><div class="ct"><p style="color:var(--text-3)">No tienes acceso a la facturación.</p></div></div>';
     const tab = S.facTab || 'facturas';
-    return '<div class="mn"><div class="tb"><div class="tb-row1"><div style="flex:1"><div class="proj-title-row"><h1 class="proj-title">Facturas</h1><span class="type-pill">Facturación</span></div><div class="proj-sub-text">Emite, guarda y descarga facturas para tus clientes</div></div>' +
+    return '<div class="mn"><div class="tb"><div class="tb-row1"><div style="flex:1"><div class="proj-title-row"><h1 class="proj-title">Facturas</h1><span class="type-pill">Facturación</span></div><div class="proj-sub-text">Emite, archiva y descarga tus facturas · ' + syncBadge() + '</div></div>' +
       '<div class="tb-actions-group"><button type="button" class="tb-btn-pri" onclick="LigrowInvoicing.ui.edit()">' + ico(ICO.plus) + 'Nueva factura</button></div></div>' +
-      '<div class="tb-tabs-bar"><div class="tabs">' + tabBtn('facturas', 'Facturas', INV.invoices.length) + tabBtn('clientes', 'Clientes', INV.customers.length) + tabBtn('ajustes', 'Ajustes') + '</div></div></div>' +
-      '<div class="ct"><div class="pedidos-layout">' + storageBanner() + (tab === 'clientes' ? customersTab() : tab === 'ajustes' ? settingsTab() : listTab()) + '</div></div></div>';
+      '<div class="tb-tabs-bar"><div class="tabs">' + tabBtn('facturas', 'Facturas', INV.invoices.length) + tabBtn('archivo', 'Archivo', INV.invoices.filter((i) => i.status === 'cobrada').length) + tabBtn('clientes', 'Clientes', INV.customers.length) + tabBtn('ajustes', 'Ajustes') + '</div></div></div>' +
+      '<div class="ct"><div class="pedidos-layout">' + storageBanner() + (tab === 'clientes' ? customersTab() : tab === 'ajustes' ? settingsTab() : tab === 'archivo' ? archiveTab() : listTab()) + '</div></div></div>';
   }
 
   // ── Vista previa ──────────────────────────────────────────────────────────────────────────────────
@@ -536,7 +722,55 @@
       (i.status === 'anulada' ? '<button class="tb-btn-sec" onclick="LigrowInvoicing.ui.setStatus(\'' + i.id + '\',\'emitida\')">Reactivar</button>' : '<button class="tb-btn-sec" onclick="LigrowInvoicing.ui.setStatus(\'' + i.id + '\',\'anulada\')">Anular</button>') +
       '<button class="tb-btn-sec danger" onclick="LigrowInvoicing.ui.del(\'' + i.id + '\')" title="Eliminar">' + ico(ICO.trash) + '</button>' +
       '<button class="inv-x" onclick="LigrowInvoicing.ui.close()" aria-label="Cerrar">×</button></div></div>' +
-      '<div class="inv-scroll">' + invoiceHtml(i) + '</div>', true);
+      filesBar(i) + '<div class="inv-scroll">' + invoiceHtml(i) + '</div>', true);
+  }
+
+  // ── Archivos adjuntos de una factura (PDF original, justificante de cobro…) ──────────────────────────────
+  const KIND_LABEL = { factura: 'Factura', justificante: 'Justificante', otro: 'Archivo' };
+  const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+  function filesBar(i) {
+    const list = filesOf(i.id);
+    const chips = list.map((f) => '<span class="inv-chip"><a href="' + API + '/files/' + encodeURIComponent(f.id) + '" target="_blank" rel="noopener" title="Abrir">' + ico(ICO.clip, 13) + '<b>' + esc(KIND_LABEL[f.kind] || 'Archivo') + '</b> ' + esc(f.name) + ' <small>' + kb(f.size) + '</small></a><button onclick="LigrowInvoicing.ui.delFile(\'' + f.id + '\',\'' + i.id + '\')" title="Quitar archivo" aria-label="Quitar archivo">×</button></span>').join('');
+    const disabled = INV.filesReady === false;
+    return '<div class="inv-files"><span class="inv-files-t">Archivos</span>' + (chips || '<span class="inv-files-e">' + (disabled ? 'Falta crear la tabla de archivos en Supabase.' : 'Sin archivos adjuntos') + '</span>') +
+      (disabled ? '<button class="inv-link" onclick="LigrowInvoicing.ui.diagnose()">Ver cómo activarlo</button>' : '<button class="inv-link" onclick="LigrowInvoicing.ui.attach(\'' + i.id + '\',\'factura\')">+ PDF de la factura</button><button class="inv-link" onclick="LigrowInvoicing.ui.attach(\'' + i.id + '\',\'justificante\')">+ Justificante de cobro</button>') + '</div>';
+  }
+
+  const readDataUrl = (file) => new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.onerror = () => reject(new Error('No se ha podido leer el archivo.')); r.readAsDataURL(file); });
+
+  async function attachFile(invoiceId, kind) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/pdf,image/jpeg,image/png,image/webp';
+    input.onchange = async () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      try {
+        if (file.size > 3 * 1024 * 1024) throw new Error('El archivo pesa más de 3 MB. Comprímelo y vuelve a intentarlo.');
+        if (!/^(application\/pdf|image\/(jpeg|png|webp))$/.test(file.type)) throw new Error('Solo se admiten PDF o imágenes (JPG, PNG, WebP).');
+        const data = await readDataUrl(file);
+        const inv = INV.invoices.find((x) => x.id === invoiceId);
+        // La factura tiene que estar ya en Supabase antes de colgarle un archivo.
+        await saveChain.catch(() => false);
+        if (inv && synced.invoices.get(inv.id) !== sig(inv)) await flush();
+        const fid = uid('fil_');
+        const r = await call('PUT', '/invoices/' + encodeURIComponent(invoiceId) + '/files/' + encodeURIComponent(fid), { name: file.name, kind, data });
+        if (!r.ok) throw new Error(r.message);
+        INV.files.push(r.data.file);
+        viewModal(invoiceId);
+        render();
+      } catch (e) { alert('No se ha podido adjuntar: ' + e.message); }
+    };
+    input.click();
+  }
+
+  async function removeFile(fid, invoiceId) {
+    if (!confirm('¿Quitar este archivo de la factura?')) return;
+    const r = await call('DELETE', '/files/' + encodeURIComponent(fid));
+    if (!r.ok) return alert('No se ha podido quitar: ' + r.message);
+    INV.files = INV.files.filter((f) => f.id !== fid);
+    viewModal(invoiceId);
+    render();
   }
 
   // ── Editor ────────────────────────────────────────────────────────────────────────────────────────
@@ -646,6 +880,15 @@
   const ui = {
     tab(t) { S.facTab = t; render(); },
     search(el) { S.facSearch = el.value; const pos = el.selectionStart; render(); const n = document.getElementById('inv-search-in'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* */ } } },
+    arcStatus(v) { S.facArcStatus = v; S.facArcYear = ''; S.facArcQuarter = ''; render(); },
+    arcYear(v) { S.facArcYear = v; S.facArcQuarter = ''; render(); },
+    arcQuarter(v) { S.facArcQuarter = v; render(); },
+    arcSearch(el) { S.facArcSearch = el.value; const pos = el.selectionStart; render(); const n = document.getElementById('inv-arc-search'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* */ } } },
+    csv: csvDownload,
+    attach: attachFile,
+    delFile: removeFile,
+    diagnose,
+    copySql() { const t = document.getElementById('inv-sql'); if (!t) return; t.select(); try { navigator.clipboard.writeText(t.value).then(() => alert('SQL copiado. Pégalo en Supabase → SQL Editor y pulsa Run.')); } catch (e) { document.execCommand('copy'); alert('SQL copiado.'); } },
     view: viewModal,
     edit: openEditor,
     close: closeOverlay,
@@ -704,13 +947,36 @@
     }
   };
 
-  window.LigrowInvoicing = { INV, calc, ops, ui, nav, print: printInvoice, invoiceHtml, view: viewModal, load, save, STATUSES, STATUS_LABEL, eur, fmtDate, refresh: () => { if (S.navView === 'facturas') render(); } };
+  /** Cifras para el Dashboard (sin anuladas ni borradores). */
+  function stats() {
+    const now = new Date();
+    const y = String(now.getFullYear());
+    const q = Math.floor(now.getMonth() / 3) + 1;
+    const live = INV.invoices.filter((i) => i.status === 'emitida' || i.status === 'cobrada');
+    const inQ = live.filter((i) => yOf(i.date) === y && qOf(i.date) === q);
+    const inY = live.filter((i) => yOf(i.date) === y);
+    const pend = live.filter((i) => i.status === 'emitida');
+    const by = (a, b) => String(b.date).localeCompare(String(a.date)) || numCmp(a.number, b.number);
+    return {
+      loaded: INV.loaded, error: INV.error, storage: INV.storage, year: y, quarter: q, quarterLabel: QN[q - 1] + ' ' + y,
+      billedQuarter: sumOf(inQ, 'total'), billedQuarterBase: sumOf(inQ, 'subtotal'), countQuarter: inQ.length,
+      paidQuarter: sumOf(inQ.filter((i) => i.status === 'cobrada'), 'total'),
+      billedYear: sumOf(inY, 'total'), paidYear: sumOf(inY.filter((i) => i.status === 'cobrada'), 'total'), countYear: inY.length,
+      vatQuarter: sumOf(inQ, 'vatTotal'), irpfQuarter: sumOf(inQ, 'irpf'),
+      pendingTotal: sumOf(pend, 'total'), pendingCount: pend.length,
+      overdue: pend.filter((i) => i.dueDate && i.dueDate < todayISO()).sort(by),
+      pending: pend.slice().sort((a, b) => String(a.dueDate || a.date).localeCompare(String(b.dueDate || b.date))),
+      recent: live.slice().sort(by).slice(0, 5)
+    };
+  }
+
+  window.LigrowInvoicing = { stats, INV, calc, ops, ui, nav, print: printInvoice, invoiceHtml, view: viewModal, load, save, STATUSES, STATUS_LABEL, eur, fmtDate, refresh: () => { if (S.navView === 'facturas') render(); } };
   // La sección del menú llama a navFacturas() / invoicingBadge() desde index.html
   window.navFacturas = nav;
   window.invoicingBadge = () => INV.invoices.filter((i) => i.status === 'emitida').length;
 
-  if (S.navView === 'facturas') setTimeout(() => render(), 0);
+  if (S.navView === 'facturas' || S.navView === 'dashboard') setTimeout(() => render(), 0);
 
   // Sincronización entre dispositivos mientras se mira la sección de facturas
-  setInterval(() => { if (S.currentUser && S.currentUser.role === 'admin' && S.navView === 'facturas' && !overlay) load(true); }, 30000);
+  setInterval(() => { if (S.currentUser && S.currentUser.role === 'admin' && (S.navView === 'facturas' || S.navView === 'dashboard') && !overlay) load(true); }, 30000);
 })(typeof window !== 'undefined' ? window : globalThis);

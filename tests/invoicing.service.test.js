@@ -4,11 +4,11 @@ const { createInvoicingService, InvoicingError } = require('../src/services/invo
 
 /** Supabase falso con las restricciones relevantes de la migración (número único, FK de cliente, tablas). */
 function fakeSupabase(opts = {}) {
-  const tables = { invoice_settings: [], invoice_customers: [], invoices: [] };
+  const tables = { invoice_settings: [], invoice_customers: [], invoices: [], invoice_files: [] };
   const log = [];
   const err = (code, message) => ({ data: null, error: { code, message } });
   function builder(table) {
-    const st = { op: 'select', filters: [], order: [], payload: null, single: false, maybe: false };
+    const st = { op: 'select', filters: [], order: [], payload: null, single: false, maybe: false, head: false };
     const run = () => {
       log.push({ table, op: st.op });
       if (opts.missing) return err('42P01', 'relation "public.' + table + '" does not exist');
@@ -18,16 +18,19 @@ function fakeSupabase(opts = {}) {
       if (st.op === 'select') {
         let out = rows.filter(match);
         for (const [c, asc] of st.order.slice().reverse()) out = out.slice().sort((a, b) => (asc ? 1 : -1) * String(a[c]).localeCompare(String(b[c]), undefined, { numeric: true }));
+        if (st.head) return { data: null, count: out.length, error: null };
         if (st.maybe) return { data: out[0] || null, error: null };
         return { data: out, error: null };
       }
       if (st.op === 'delete') {
         tables[table] = rows.filter((r) => !match(r));
+        if (table === 'invoices') tables.invoice_files = tables.invoice_files.filter((f) => tables.invoices.some((i) => i.id === f.invoice_id));
         if (table === 'invoice_customers') tables.invoices.forEach((i) => { if (!tables.invoice_customers.some((c) => c.id === i.customer_id)) i.customer_id = null; });
         return { data: null, error: null };
       }
       if (st.op === 'upsert') {
         const row = st.payload;
+        if (table === 'invoice_files' && !tables.invoices.some((i) => i.id === row.invoice_id)) return err('23503', 'violates foreign key constraint');
         if (table === 'invoices') {
           if (rows.some((r) => r.number === row.number && r.id !== row.id)) return err('23505', 'duplicate key value violates unique constraint "invoices_number_unique"');
           if (row.customer_id && !tables.invoice_customers.some((c) => c.id === row.customer_id)) return err('23503', 'violates foreign key constraint');
@@ -41,7 +44,7 @@ function fakeSupabase(opts = {}) {
       return err('XX000', 'op desconocida');
     };
     const b = {
-      select() { return b; },
+      select(cols, o) { if (o && o.head) st.head = true; return b; },
       eq(c, v) { st.filters.push([c, v]); return b; },
       order(c, o) { st.order.push([c, !(o && o.ascending === false)]); return b; },
       maybeSingle() { st.maybe = true; return b; },
@@ -152,7 +155,7 @@ test('rechaza datos no válidos con 400', async () => {
 test('sin las tablas de Supabase falla con un error claro (no finge guardar)', async () => {
   const svc = createInvoicingService(fakeSupabase({ missing: true }));
   for (const fn of [() => svc.getAll(), () => svc.saveInvoice('x', invoice()), () => svc.saveSettings({})]) {
-    await assert.rejects(fn(), (e) => e.status === 503 && e.code === 'storage_not_ready' && /20261124_invoicing\.sql/.test(e.message));
+    await assert.rejects(fn(), (e) => e.status === 503 && e.code === 'storage_not_ready' && /20261210_invoicing_complete\.sql/.test(e.message));
   }
 });
 
@@ -169,4 +172,62 @@ test('sin Supabase configurado usa memoria y lo indica', async () => {
   assert.equal(all.storage, 'memory');
   assert.equal(all.invoices.length, 1);
   await assert.rejects(svc.saveInvoice('b', invoice({ customerId: '', customer: { name: 'Y' } })), (e) => e.status === 409);
+});
+
+const PDF = 'data:application/pdf;base64,' + Buffer.from('%PDF-1.4 prueba').toString('base64');
+
+test('adjuntar un PDF a una factura: se guarda, aparece en la lista (sin contenido) y se puede leer y borrar', async () => {
+  const sb = fakeSupabase();
+  const svc = createInvoicingService(sb);
+  await svc.saveCustomer('cus_1', customer);
+  await svc.saveInvoice('inv_104', invoice());
+  const meta = await svc.saveFile('inv_104', 'f1', { name: 'Factura 104.pdf', kind: 'factura', data: PDF });
+  assert.deepEqual([meta.name, meta.kind, meta.mime, meta.invoiceId], ['Factura 104.pdf', 'factura', 'application/pdf', 'inv_104']);
+  assert.equal(meta.data, undefined);
+  const all = await svc.getAll();
+  assert.equal(all.files.length, 1);
+  assert.equal(all.files[0].data, undefined, 'la lista no arrastra el contenido');
+  assert.equal(all.filesReady, true);
+  assert.equal((await svc.getFile('f1')).data, PDF);
+  await svc.deleteFile('f1');
+  assert.equal((await svc.getAll()).files.length, 0);
+});
+
+test('adjuntos: solo PDF o imágenes, máximo 3 MB y la factura debe existir', async () => {
+  const svc = createInvoicingService(fakeSupabase());
+  await svc.saveCustomer('cus_1', customer);
+  await svc.saveInvoice('inv_104', invoice());
+  await assert.rejects(() => svc.saveFile('inv_104', 'f2', { name: 'x.exe', data: 'data:application/x-msdownload;base64,AAAA' }), /PDF o imágenes/);
+  await assert.rejects(() => svc.saveFile('inv_104', 'f3', { name: 'big.pdf', data: 'data:application/pdf;base64,' + 'A'.repeat(4.5 * 1024 * 1024) }), /3 MB/);
+  await assert.rejects(() => svc.saveFile('no_existe', 'f4', { name: 'a.pdf', data: PDF }), (e) => e instanceof InvoicingError && e.status === 404);
+});
+
+test('borrar la factura borra sus archivos', async () => {
+  const sb = fakeSupabase();
+  const svc = createInvoicingService(sb);
+  await svc.saveCustomer('cus_1', customer);
+  await svc.saveInvoice('inv_104', invoice());
+  await svc.saveFile('inv_104', 'f1', { name: 'a.pdf', data: PDF });
+  await svc.deleteInvoice('inv_104');
+  assert.equal(sb.tables.invoice_files.length, 0);
+});
+
+test('diagnóstico: dice exactamente qué tablas faltan', async () => {
+  const ok = await createInvoicingService(fakeSupabase()).diagnose();
+  assert.equal(ok.ok, true);
+  const bad = await createInvoicingService(fakeSupabase({ missing: true })).diagnose();
+  assert.equal(bad.ok, false);
+  assert.deepEqual(bad.missing, ['invoice_settings', 'invoice_customers', 'invoices', 'invoice_files']);
+  assert.match(bad.migration, /20261210_invoicing_complete\.sql$/);
+});
+
+test('si solo falta la tabla de archivos, el resto de la facturación sigue funcionando', async () => {
+  const sb = fakeSupabase();
+  const realFrom = sb.from;
+  sb.from = (t) => (t === 'invoice_files' ? realFrom('__missing__') : realFrom(t));
+  sb.tables.__missing__ = [];
+  const svc = createInvoicingService({ from: (t) => { if (t !== 'invoice_files') return realFrom(t); const b = realFrom('invoice_files'); const then = b.then; b.then = (res, rej) => Promise.resolve({ data: null, error: { code: 'PGRST205', message: "Could not find the table 'public.invoice_files' in the schema cache" } }).then(res, rej); return b; } });
+  const all = await svc.getAll();
+  assert.equal(all.filesReady, false);
+  assert.deepEqual(all.files, []);
 });
