@@ -20,7 +20,7 @@
   const STORE_KEY = 'ligrow_invoicing_v2';
   const API = '/api/invoicing';
   const STATUSES = ['borrador', 'emitida', 'cobrada', 'anulada'];
-  const STATUS_LABEL = { borrador: 'Borrador', emitida: 'Emitida', cobrada: 'Cobrada', anulada: 'Anulada' };
+  const STATUS_LABEL = { borrador: 'Borrador', emitida: 'Pendiente de cobro', cobrada: 'Cobrada', anulada: 'Anulada' };
 
   const defaultSettings = () => ({
     companyName: '', taxId: '', taxIdLabel: 'NIF', address: '', postalCode: '', city: '', country: 'España',
@@ -59,6 +59,7 @@
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) applyPayload(JSON.parse(raw));
+    if (sig(INV.settings) === sig(defaultSettings())) synced.settings = sig(INV.settings);
   } catch (e) { /* sin copia local */ }
 
   function saveLocal() {
@@ -448,36 +449,51 @@
 
   const tabBtn = (id, label, count) => '<button class="tab ' + ((S.facTab || 'facturas') === id ? 'on' : '') + '" onclick="LigrowInvoicing.ui.tab(\'' + id + '\')">' + label + (count != null ? ' <span class="inv-count">' + count + '</span>' : '') + '</button>';
 
-  function kpis() {
-    const year = String(new Date().getFullYear());
-    const live = INV.invoices.filter((i) => i.status !== 'anulada' && i.status !== 'borrador');
-    const ofYear = live.filter((i) => String(i.date).startsWith(year));
+  const issueYear = (invoice) => String(invoice.date).slice(0, 4);
+  const customerKey = (invoice) => norm(invoice.customer.taxId) || invoice.customerId || norm(invoice.customer.name);
+
+  function kpis(invoices, year) {
+    const ofYear = invoices.filter((i) => i.status === 'emitida' || i.status === 'cobrada');
     const billed = ofYear.reduce((n, i) => n + i.total, 0);
     const paid = ofYear.filter((i) => i.status === 'cobrada').reduce((n, i) => n + i.total, 0);
-    const pend = live.filter((i) => i.status === 'emitida');
+    const pend = ofYear.filter((i) => i.status === 'emitida');
     const pendSum = pend.reduce((n, i) => n + i.total, 0);
     const overdue = pend.filter((i) => i.dueDate && i.dueDate < todayISO()).length;
     const vatYear = ofYear.reduce((n, i) => n + i.vatTotal, 0);
     return '<div class="pedidos-stats">' +
-      '<div class="pk green"><div class="pk-body"><div class="pk-lbl">' + ico(ICO.coins, 18) + 'Facturado ' + year + '</div><div class="pk-val">' + eur(billed).replace(',00', '') + '</div><div class="pk-sub">' + ofYear.length + (ofYear.length === 1 ? ' factura emitida' : ' facturas emitidas') + '</div></div></div>' +
+      '<div class="pk green"><div class="pk-body"><div class="pk-lbl">' + ico(ICO.coins, 18) + 'Facturado' + (year ? ' ' + year : '') + '</div><div class="pk-val">' + eur(billed).replace(',00', '') + '</div><div class="pk-sub">' + ofYear.length + (ofYear.length === 1 ? ' factura emitida' : ' facturas emitidas') + '</div></div></div>' +
       '<div class="pk green"><div class="pk-body"><div class="pk-lbl">' + ico(ICO.check, 18) + 'Cobrado</div><div class="pk-val">' + eur(paid).replace(',00', '') + '</div><div class="pk-sub">' + ofYear.filter((i) => i.status === 'cobrada').length + ' cobradas</div></div></div>' +
       '<div class="pk amber"><div class="pk-body"><div class="pk-lbl">' + ico(ICO.clock, 18) + 'Pendiente de cobro</div><div class="pk-val">' + eur(pendSum).replace(',00', '') + '</div><div class="pk-sub">' + pend.length + ' por cobrar' + (overdue ? ' · ' + overdue + ' vencidas' : '') + '</div></div></div>' +
-      '<div class="pk neutral"><div class="pk-body"><div class="pk-lbl">' + ico(ICO.file, 18) + 'IVA repercutido</div><div class="pk-val">' + eur(vatYear).replace(',00', '') + '</div><div class="pk-sub">En lo que va de ' + year + '</div></div></div></div>';
+      '<div class="pk neutral"><div class="pk-body"><div class="pk-lbl">' + ico(ICO.file, 18) + 'IVA repercutido</div><div class="pk-val">' + eur(vatYear).replace(',00', '') + '</div><div class="pk-sub">' + (year ? 'Facturas de ' + year : 'Todos los años') + '</div></div></div></div>';
+  }
+
+  function filterSelect(label, state, value, options) {
+    return '<label class="ped-sel"><b>' + label + '</b><select onchange="S.' + state + '=this.value;render()">' +
+      options.map(([key, name]) => '<option value="' + esc(key) + '"' + (value === key ? ' selected' : '') + '>' + esc(name) + '</option>').join('') +
+      '</select>' + ico(ICO.chev, 16).replace('class="oi"', 'class="oi chev"') + '</label>';
   }
 
   function listTab() {
     const q = norm(S.facSearch);
     const st = S.facStatus || '';
-    const rows = INV.invoices
-      .filter((i) => (!st || i.status === st) && (!q || norm([i.number, i.customer && i.customer.name, i.lines.map((l) => l.description).join(' ')].join(' ')).includes(q)))
-      .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.number).localeCompare(String(a.number)));
+    const years = [...new Set(INV.invoices.map(issueYear))].sort().reverse();
+    const year = years.includes(S.facYear) ? S.facYear : '';
+    const customers = new Map(INV.invoices.map((i) => [customerKey(i), i.customer.name]));
+    const customer = customers.has(S.facCustomer) ? S.facCustomer : '';
+    const scoped = INV.invoices.filter((i) => (!year || issueYear(i) === year) && (!customer || customerKey(i) === customer));
+    const rows = scoped
+      .filter((i) => (!st || i.status === st) && (!q || norm([i.number, i.customer.name, i.customer.taxId, i.lines.map((l) => l.description).join(' ')].join(' ')).includes(q)))
+      .sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number, 'es', { numeric: true }));
     const body = rows.length
       ? '<div class="inv-table"><div class="inv-row inv-head-row"><div>Nº</div><div>Fecha</div><div>Cliente</div><div>Concepto</div><div class="r">Base</div><div class="r">IVA</div><div class="r">Total</div><div class="c">Estado</div><div class="r">Acciones</div></div>' +
-        rows.map((i) => '<div class="inv-row" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')"><div class="inv-num-c">' + esc(i.number) + '</div><div>' + fmtDate(i.date) + '</div><div class="inv-cust">' + esc(i.customer.name) + '<small>' + esc(i.customer.taxId) + '</small></div><div class="inv-desc">' + esc(i.lines.map((l) => l.description).join(' · ')) + '</div><div class="r">' + eur(i.subtotal) + '</div><div class="r">' + eur(i.vatTotal) + '</div><div class="r inv-total">' + eur(i.total) + '</div><div class="c">' + statusPill(i.status) + '</div><div class="r inv-acts" onclick="event.stopPropagation()"><button class="ord-btn" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')">' + ico(ICO.eye) + 'Ver</button><button class="ord-btn ord-kebab" title="Imprimir / guardar PDF" onclick="LigrowInvoicing.print(\'' + i.id + '\')">' + ico(ICO.print) + '</button></div></div>').join('') + '</div>'
+        rows.map((i) => '<div class="inv-row" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')"><div class="inv-num-c">' + esc(i.number) + '</div><div>' + fmtDate(i.date) + '</div><div class="inv-cust">' + esc(i.customer.name) + '<small>' + esc(i.customer.taxId) + '</small></div><div class="inv-desc">' + esc(i.lines.map((l) => l.description).join(' · ')) + '</div><div class="r">' + eur(i.subtotal) + '</div><div class="r">' + eur(i.vatTotal) + '</div><div class="r inv-total">' + eur(i.total) + '</div><div class="c">' + statusPill(i.status) + (i.paidDate ? '<small class="inv-paid-date">' + esc(fmtDate(i.paidDate)) + '</small>' : '') + '</div><div class="r inv-acts" onclick="event.stopPropagation()"><button class="ord-btn" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')">' + ico(ICO.eye) + 'Ver</button><button class="ord-btn ord-kebab" title="Imprimir / guardar PDF" onclick="LigrowInvoicing.print(\'' + i.id + '\')">' + ico(ICO.print) + '</button></div></div>').join('') + '</div>'
       : '<div class="pedidos-empty"><div class="pedidos-empty-ico">' + ico(ICO.file, 30) + '</div><div class="pedidos-empty-title">' + (INV.invoices.length ? 'No hay facturas con esos filtros' : 'Todavía no hay facturas') + '</div><div class="pedidos-empty-desc">' + (INV.invoices.length ? 'Prueba con otra búsqueda o quita el filtro.' : 'Crea la primera o pídeselo al asistente: «crea una factura de hoy de 100 tarjetas, total 30 €».') + '</div><button class="pedidos-btn-primary" onclick="LigrowInvoicing.ui.edit()">' + ico(ICO.plus) + 'Nueva factura</button></div>';
-    return kpis() +
+    return kpis(scoped, year) +
       '<div class="pedidos-toolbar"><div class="ped-search">' + ico(ICO.search) + '<input id="inv-search-in" type="text" placeholder="Buscar por número, cliente o concepto…" value="' + esc(S.facSearch || '') + '" oninput="LigrowInvoicing.ui.search(this)" autocomplete="off"></div>' +
-      '<label class="ped-sel"><b>Estado:</b><select onchange="S.facStatus=this.value;render()"><option value="">Todos</option>' + STATUSES.map((s) => '<option value="' + s + '"' + (st === s ? ' selected' : '') + '>' + STATUS_LABEL[s] + '</option>').join('') + '</select>' + ico(ICO.chev, 16).replace('class="oi"', 'class="oi chev"') + '</label></div>' + body;
+      filterSelect('Año de emisión', 'facYear', year, [['', 'Todos'], ...years.map((y) => [y, y])]) +
+      filterSelect('Cliente', 'facCustomer', customer, [['', 'Todos'], ...[...customers].sort((a, b) => a[1].localeCompare(b[1], 'es'))]) +
+      filterSelect('Estado', 'facStatus', st, [['', 'Todos'], ...STATUSES.map((status) => [status, STATUS_LABEL[status]])]) +
+      '</div>' + body;
   }
 
   function customersTab() {
@@ -508,7 +524,7 @@
 
   /** Aviso de estado del guardado (Supabase). */
   function storageBanner() {
-    if (INV.error) return '<div class="inv-banner err"><b>No se ha guardado en Supabase.</b> ' + esc(INV.error) + '</div>';
+    if (INV.error) return '<div class="inv-banner err"><b>Archivo de facturas: error de Supabase.</b> ' + esc(INV.error) + '</div>';
     if (INV.storage === 'memory') return '<div class="inv-banner warn"><b>Guardado temporal.</b> El servidor no tiene Supabase configurado: lo que hagas aquí se pierde al reiniciarlo.</div>';
     return '';
   }
@@ -517,8 +533,8 @@
     if (!INV.loaded && isAdmin()) load();
     if (!isAdmin()) return '<div class="mn"><div class="ct"><p style="color:var(--text-3)">No tienes acceso a la facturación.</p></div></div>';
     const tab = S.facTab || 'facturas';
-    return '<div class="mn"><div class="tb"><div class="tb-row1"><div style="flex:1"><div class="proj-title-row"><h1 class="proj-title">Facturas</h1><span class="type-pill">Facturación</span></div><div class="proj-sub-text">Emite, guarda y descarga facturas para tus clientes</div></div>' +
-      '<div class="tb-actions-group"><button type="button" class="tb-btn-pri" onclick="LigrowInvoicing.ui.edit()">' + ico(ICO.plus) + 'Nueva factura</button></div></div>' +
+    return '<div class="mn"><div class="tb"><div class="tb-row1"><div style="flex:1"><div class="proj-title-row"><h1 class="proj-title">Facturas</h1><span class="type-pill">Facturación</span></div><div class="proj-sub-text">Archivo de facturas emitidas y seguimiento de cobros</div></div>' +
+      '<div class="tb-actions-group"><button type="button" class="tb-btn-sec" onclick="LigrowInvoicing.ui.register()">Registrar factura emitida</button><button type="button" class="tb-btn-pri" onclick="LigrowInvoicing.ui.edit()">' + ico(ICO.plus) + 'Nueva factura</button></div></div>' +
       '<div class="tb-tabs-bar"><div class="tabs">' + tabBtn('facturas', 'Facturas', INV.invoices.length) + tabBtn('clientes', 'Clientes', INV.customers.length) + tabBtn('ajustes', 'Ajustes') + '</div></div></div>' +
       '<div class="ct"><div class="pedidos-layout">' + storageBanner() + (tab === 'clientes' ? customersTab() : tab === 'ajustes' ? settingsTab() : listTab()) + '</div></div></div>';
   }
@@ -529,7 +545,7 @@
     if (!r.ok) return;
     const i = r.value;
     openOverlay(
-      '<div class="inv-bar"><div><div class="inv-bar-t">' + esc(i.number) + ' ' + statusPill(i.status) + '</div><div class="inv-bar-s">' + esc(i.customer.name) + ' · ' + eur(i.total) + '</div></div><div class="inv-bar-a">' +
+      '<div class="inv-bar"><div><div class="inv-bar-t">' + esc(i.number) + ' ' + statusPill(i.status) + '</div><div class="inv-bar-s">' + esc(i.customer.name) + ' · ' + eur(i.total) + (i.paidDate ? ' · Cobrada el ' + esc(fmtDate(i.paidDate)) : '') + '</div></div><div class="inv-bar-a">' +
       '<button class="tb-btn-pri" onclick="LigrowInvoicing.print(\'' + i.id + '\')">' + ico(ICO.print) + 'PDF / Imprimir</button>' +
       '<button class="tb-btn-sec" onclick="LigrowInvoicing.ui.edit(\'' + i.id + '\')">' + ico(ICO.edit) + 'Editar</button>' +
       (i.status === 'cobrada' ? '' : i.status === 'anulada' ? '' : '<button class="tb-btn-sec" onclick="LigrowInvoicing.ui.setStatus(\'' + i.id + '\',\'cobrada\')">' + ico(ICO.check) + 'Marcar cobrada</button>') +
@@ -547,16 +563,18 @@
   function editorHtml() {
     const d = draft;
     const t = computeTotals(d.lines, d.irpfRate);
-    return '<div class="inv-bar"><div><div class="inv-bar-t">' + (d.id ? 'Editar ' + esc(d.number) : 'Nueva factura') + '</div><div class="inv-bar-s">Los importes se calculan solos</div></div><div class="inv-bar-a"><button class="inv-x" onclick="LigrowInvoicing.ui.close()" aria-label="Cerrar">×</button></div></div>' +
+    return '<div class="inv-bar"><div><div class="inv-bar-t">' + (d.id ? 'Editar ' + esc(d.number) : d.register ? 'Registrar factura emitida' : 'Nueva factura') + '</div><div class="inv-bar-s">Los importes se calculan solos</div></div><div class="inv-bar-a"><button class="inv-x" onclick="LigrowInvoicing.ui.close()" aria-label="Cerrar">×</button></div></div>' +
       '<div class="inv-scroll inv-form" id="inv-form">' +
       '<div class="inv-grid"><div class="modal-field"><div class="modal-lbl">Cliente *</div><select class="modal-in" data-f="customerId"><option value="">Selecciona…</option>' + INV.customers.map((c) => '<option value="' + c.id + '"' + (d.customerId === c.id ? ' selected' : '') + '>' + esc(c.name) + ' (' + esc(c.taxId) + ')</option>').join('') + '</select><button class="inv-link" onclick="LigrowInvoicing.ui.newCustomerFromEditor()">+ Nuevo cliente</button></div>' +
-      field('Fecha *', 'date', d.date, 'type="date"') + field('Vencimiento', 'dueDate', d.dueDate, 'type="date"') + field('Forma de pago', 'paymentMethod', d.paymentMethod) + field('IVA general (%)', 'vatRate', d.vatRate, 'type="number" step="0.01"') + field('IRPF (%)', 'irpfRate', d.irpfRate, 'type="number" step="0.01"') + field('Referencia del cliente', 'reference', d.reference) +
+      (d.register ? field('Número original *', 'number', d.number, 'maxlength="40"') : '') +
+      field('Fecha de cobro', 'paidDate', d.paidDate, 'type="date"') +
+      field('Fecha de emisión *', 'date', d.date, 'type="date"') + field('Vencimiento', 'dueDate', d.dueDate, 'type="date"') + field('Forma de pago', 'paymentMethod', d.paymentMethod) + field('IVA general (%)', 'vatRate', d.vatRate, 'type="number" step="0.01"') + field('IRPF (%)', 'irpfRate', d.irpfRate, 'type="number" step="0.01"') + field('Referencia del cliente', 'reference', d.reference) +
       '<div class="modal-field"><div class="modal-lbl">Estado</div><select class="modal-in" data-f="status">' + STATUSES.map((s) => '<option value="' + s + '"' + (d.status === s ? ' selected' : '') + '>' + STATUS_LABEL[s] + '</option>').join('') + '</select></div></div>' +
       '<div class="modal-lbl" style="margin-top:14px">Líneas (precio unitario SIN IVA)</div><div class="inv-line inv-line-h"><span>Descripción</span><span>Cant.</span><span>Precio</span><span>IVA %</span><span>Importe</span><span></span></div><div id="inv-lines">' + d.lines.map(lineRow).join('') + '</div>' +
       '<button class="inv-link" onclick="LigrowInvoicing.ui.addLine()">+ Añadir línea</button>' +
       '<div class="modal-field" style="margin-top:12px"><div class="modal-lbl">Observaciones</div><textarea class="modal-in" data-f="notes" rows="2">' + esc(d.notes) + '</textarea></div>' +
       '<div class="inv-sum" id="inv-sum">' + sumHtml(t) + '</div>' +
-      '<div class="inv-actions"><button class="modal-cancel" onclick="LigrowInvoicing.ui.close()">Cancelar</button><button class="modal-ok" onclick="LigrowInvoicing.ui.saveInvoice()">' + (d.id ? 'Guardar cambios' : 'Crear factura') + '</button></div></div>';
+      '<div class="inv-actions"><button class="modal-cancel" onclick="LigrowInvoicing.ui.close()">Cancelar</button><button class="modal-ok" onclick="LigrowInvoicing.ui.saveInvoice()">' + (d.id ? 'Guardar cambios' : d.register ? 'Registrar factura' : 'Crear factura') + '</button></div></div>';
   }
 
   const sumHtml = (t) => '<div>Base imponible <b>' + eur(t.subtotal) + '</b></div>' + t.vatBreakdown.map((b) => '<div>IVA ' + num(b.rate) + ' % <b>' + eur(b.vat) + '</b></div>').join('') + (t.irpf ? '<div>IRPF <b>−' + eur(t.irpf) + '</b></div>' : '') + '<div class="grand">Total <b>' + eur(t.total) + '</b></div>';
@@ -578,7 +596,7 @@
     if (sum) sum.innerHTML = sumHtml(computeTotals(draft.lines, parseFloat(draft.irpfRate) || 0));
   }
 
-  function openEditor(id) {
+  function openEditor(id, register = false) {
     ensureStyles();
     if (id) {
       const r = findInvoice(id);
@@ -588,7 +606,7 @@
     } else {
       const s = INV.settings;
       const date = todayISO();
-      draft = { id: '', number: '', status: 'emitida', date, dueDate: addDays(date, s.paymentDays), customerId: INV.customers.length === 1 ? INV.customers[0].id : '', paymentMethod: s.paymentMethod, vatRate: s.defaultVatRate, irpfRate: s.defaultIrpfRate || 0, reference: '', notes: '', lines: [Object.assign({ description: '', quantity: 1, unitPrice: 0, vatRate: s.defaultVatRate }, { net: 0, vat: 0, total: 0 })] };
+      draft = { id: '', register, number: '', status: 'emitida', date, dueDate: addDays(date, s.paymentDays), customerId: INV.customers.length === 1 ? INV.customers[0].id : '', paymentMethod: s.paymentMethod, vatRate: s.defaultVatRate, irpfRate: s.defaultIrpfRate || 0, reference: '', notes: '', lines: [Object.assign({ description: '', quantity: 1, unitPrice: 0, vatRate: s.defaultVatRate }, { net: 0, vat: 0, total: 0 })] };
     }
     const o = openOverlay(editorHtml(), true);
     o.addEventListener('input', readEditor);
@@ -605,6 +623,9 @@
     if (faltan.length) return alert('Al cliente le faltan datos: ' + faltan.join(', ') + '. Complétalos en la pestaña Clientes.');
     if (ops.missingIssuer().length) return alert('Faltan datos del emisor en Ajustes: ' + ops.missingIssuer().join(', ') + '.');
     if (!validDate(d.date)) return alert('La fecha no es válida.');
+    if (d.register && !d.number.trim()) return alert('Introduce el número original de la factura.');
+    if (d.paidDate && d.status !== 'cobrada') return alert('Selecciona el estado Cobrada para guardar la fecha de cobro.');
+    if (d.paidDate && !validDate(d.paidDate)) return alert('La fecha de cobro no es válida.');
     const built = lines.map((l) => buildLine({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate }, { includesVat: false, vatRate: parseFloat(d.vatRate) || 0 }));
     const now = new Date().toISOString();
     let inv;
@@ -612,12 +633,17 @@
       inv = INV.invoices.find((i) => i.id === d.id);
       if (!inv) return;
       if (inv.date.slice(0, 4) !== d.date.slice(0, 4)) return alert('No se puede cambiar el año de una factura ya numerada.');
-      Object.assign(inv, { date: d.date, dueDate: d.dueDate || addDays(d.date, INV.settings.paymentDays), customerId: cust.id, customer: customerSnapshot(cust), lines: built, vatRate: parseFloat(d.vatRate) || 0, irpfRate: parseFloat(d.irpfRate) || 0, paymentMethod: d.paymentMethod, reference: d.reference, notes: d.notes, status: d.status, paidDate: d.status === 'cobrada' ? inv.paidDate || todayISO() : '', updatedAt: now });
+      Object.assign(inv, { date: d.date, dueDate: d.dueDate || addDays(d.date, INV.settings.paymentDays), customerId: cust.id, customer: customerSnapshot(cust), lines: built, vatRate: parseFloat(d.vatRate) || 0, irpfRate: parseFloat(d.irpfRate) || 0, paymentMethod: d.paymentMethod, reference: d.reference, notes: d.notes, status: d.status, paidDate: d.status === 'cobrada' ? d.paidDate || todayISO() : '', updatedAt: now });
       recalc(inv);
       saveUI();
     } else {
-      inv = buildInvoice({ customerObj: cust, includesVat: false, date: d.date, dueDate: d.dueDate, vatRate: parseFloat(d.vatRate) || 0, irpfRate: parseFloat(d.irpfRate) || 0, lines: lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate })), paymentMethod: d.paymentMethod, reference: d.reference, notes: d.notes, status: d.status });
-      ops.addInvoice(inv);
+      try {
+        inv = buildInvoice({ number: d.register ? d.number : undefined, paidDate: d.paidDate, customerObj: cust, includesVat: false, date: d.date, dueDate: d.dueDate, vatRate: parseFloat(d.vatRate) || 0, irpfRate: parseFloat(d.irpfRate) || 0, lines: lines.map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate })), paymentMethod: d.paymentMethod, reference: d.reference, notes: d.notes, status: d.status });
+      } catch (error) {
+        alert(error.message);
+        return;
+      }
+      ops.addInvoice(inv).then((ok) => { if (!ok && INV.error) alert('No se ha guardado en Supabase: ' + INV.error); });
     }
     closeOverlay();
     render();
@@ -648,6 +674,7 @@
     search(el) { S.facSearch = el.value; const pos = el.selectionStart; render(); const n = document.getElementById('inv-search-in'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* */ } } },
     view: viewModal,
     edit: openEditor,
+    register: () => openEditor(null, true),
     close: closeOverlay,
     addLine() { readEditor(); draft.lines.push({ description: '', quantity: 1, unitPrice: 0, vatRate: parseFloat(draft.vatRate) || 0, net: 0, vat: 0, total: 0 }); document.getElementById('inv-lines').innerHTML = draft.lines.map(lineRow).join(''); },
     rmLine(i) { readEditor(); if (draft.lines.length > 1) draft.lines.splice(i, 1); document.getElementById('inv-lines').innerHTML = draft.lines.map(lineRow).join(''); readEditor(); },

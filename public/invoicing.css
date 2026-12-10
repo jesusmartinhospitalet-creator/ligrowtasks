@@ -62,3 +62,5 @@
 .inv-banner{padding:11px 14px;border-radius:12px;font-size:13px;line-height:1.45;margin:0 0 4px;border:1px solid}
 .inv-banner.err{background:var(--danger-bg,#FDECEC);border-color:rgba(220,38,38,.3);color:var(--danger-fg,#C53030)}
 .inv-banner.warn{background:var(--warn-bg,#FFF3DC);border-color:var(--warn-bd,#F4C57A);color:var(--warn-fg,#C26A00)}
+
+.inv-paid-date{display:block;margin-top:4px;color:var(--text-3);font-size:11px}
