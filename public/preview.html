@@ -2617,9 +2617,21 @@ input:focus-visible,textarea:focus-visible{outline:none}
 @media (max-width:720px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.proj-title{font-size:18px}.cal-date{width:50px}}
 @media (max-width:768px){.tb-row1{flex-wrap:wrap}.proj-title-wrap{flex:1 1 calc(100% - 70px)}.tb-actions-group{margin-left:0;width:100%;flex-wrap:wrap}.tb-actions-group>*{flex:1 1 auto;justify-content:center}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms !important;transition-duration:.01ms !important}}
+
+/* ── Barra lateral: nombres de cliente completos (hasta 2 líneas) ───────── */
+.pi{align-items:flex-start;gap:10px;padding:8px 10px 8px 8px}
+.pi-av-wrap{margin-top:1px}
+.pi-grip{position:absolute;left:-1px;top:50%;transform:translateY(-50%);width:9px;font-size:11px;z-index:2}
+.pi-del{position:absolute;right:6px;top:6px;z-index:2;background:rgba(14,13,11,.92)}
+.pi-dot{position:absolute;right:9px;bottom:9px;margin:0}
+.pi-info{min-width:0;padding-right:10px}
+.pi-name{white-space:normal;overflow:visible;text-overflow:clip;display:block;line-height:1.28;font-size:13px;letter-spacing:-.005em;overflow-wrap:anywhere}
+.pi-sub{margin-top:2px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:rgba(255,255,255,.36)}
+.pi:hover .pi-sub,.pi.on .pi-sub{color:rgba(255,255,255,.5)}
   </style>
   <link rel="stylesheet" href="/invoicing.css">
   <link rel="stylesheet" href="/assistant.css">
+  <link rel="stylesheet" href="/tasks-panel.css">
 </head>
 <body>
 <div id="app"></div>
@@ -2775,39 +2787,6 @@ let DATA = [
         checklist:[{text:'Copywriting de guiones',done:true}],
         links:[], files:[]
       }
-    ]
-  },
-  // ─ APPS
-  {
-    id:'pnh', type:'app', color:'#2563EB', initials:'PH',
-    name:'PIC NEGRE HUB', sub:'',
-    stack:[],
-    repo:'',
-    conns:[],
-    docs:[],
-    envs:[]
-  },
-  {
-    id:'lgt', type:'app', color:'#F04E23', initials:'LT',
-    name:'LIGROW TASKS', sub:'Task & Project Hub · Node.js + Supabase',
-    stack:['Node.js 20','Express 4','Supabase','Vercel'],
-    repo:'jesusmartinhospitalet-creator/ligrowtasks',
-    conns:[
-      {ico:'🤖',name:'Claude Code',detail:'claude.ai/code · Sonnet 4.6',status:'ok',href:'https://claude.ai/code'},
-      {ico:'🐙',name:'GitHub',detail:'ligrowtasks · rama main + claude/*',status:'ok',href:'#'},
-      {ico:'▲', name:'Vercel',detail:'ligrowtasks.vercel.app',status:'ok',href:'https://vercel.com'},
-      {ico:'🟩',name:'Supabase',detail:'epbfyofsazuwbfliosnq · PostgreSQL 15',status:'ok',href:'https://supabase.com'},
-    ],
-    docs:[
-      {name:'README.md',href:'github.com/jesusmartinhospitalet-creator/ligrowtasks/README.md'},
-      {name:'schema-postgres.sql',href:'github.com/jesusmartinhospitalet-creator/ligrowtasks/database/schema-postgres.sql'},
-      {name:'vercel.json',href:'github.com/jesusmartinhospitalet-creator/ligrowtasks/vercel.json'},
-    ],
-    envs:[
-      {key:'SUPABASE_URL',val:'https://epbfyofsazuwbfliosnq.supabase.co'},
-      {key:'SUPABASE_SERVICE_KEY',val:'eyJhbGciOi…'},
-      {key:'APP_PASSWORD_HASH',val:'$2b$10$wX…'},
-      {key:'PORT',val:'3000'},
     ]
   },
   // ─ PROVEEDORES
@@ -3077,7 +3056,6 @@ function filtered(){
   }
   if(S.filter==='todos')return DATA;
   if(S.filter==='clientes')return DATA.filter(p=>p.type==='cliente');
-  if(S.filter==='apps')return DATA.filter(p=>p.type==='app');
   if(S.filter==='proveedores')return DATA.filter(p=>p.type==='proveedor');
   return DATA;
 }
@@ -3510,7 +3488,7 @@ function toggleChkItem(pid,code,idx){
   }
 }
 
-function addChkItem(pid,code){
+function addTaskChkItem(pid,code){
   const el=document.getElementById('chk-in-'+code)
   const txt=(el?.value||'').trim()
   if(!txt)return
@@ -5435,7 +5413,7 @@ function docViewerModal(){
           <div class="doc-viewer-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
         </div>
         <div class="doc-viewer-tools">
-          ${isRealUrl ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="doc-viewer-btn-tool" title="Abrir en pestaña nueva">↗ Abrir</a>` : ''}
+          ${isRealUrl ? (url.startsWith('data:') ? `<button type="button" class="doc-viewer-btn-tool" title="Abrir en pestaña nueva" onclick="ligrowOpenData(S._docViewer.url)">↗ Abrir</button>` : `<a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="doc-viewer-btn-tool" title="Abrir en pestaña nueva">↗ Abrir</a>`) : ''}
           <button class="doc-viewer-btn-tool" onclick="window.print()" title="Imprimir documento">🖨️ Imprimir</button>
           <button class="modal-close" onclick="closeModal()" title="Cerrar visor">✕</button>
         </div>
@@ -5566,7 +5544,6 @@ function sidebar(){
   const isAdmin = u?.role === 'admin'
   const fl = filtered()
   const cl = fl.filter(p=>p.type==='cliente')
-  const ap = isAdmin ? fl.filter(p=>p.type==='app') : []
   const pr = isAdmin ? fl.filter(p=>p.type==='proveedor') : []
   const accessibleClients = DATA.filter(p=>p.type==='cliente' && canAccessClient(p.id))
   const activeTasks = accessibleClients.reduce((a,p)=>a+(p.tasks?.filter(t=>t.status==='En curso').length||0),0)
@@ -5603,7 +5580,7 @@ function sidebar(){
 
       ${isAdmin ? `
         <div class="filter-strip">
-          ${['todos','clientes','apps','proveedores'].map(f=>`
+          ${['todos','clientes','proveedores'].map(f=>`
             <button class="fc ${S.filter===f?'on':''}" onclick="setFilter('${f}')">${f.charAt(0).toUpperCase()+f.slice(1)}</button>
           `).join('')}
         </div>
@@ -5641,7 +5618,6 @@ function sidebar(){
         ${isAdmin ? `<button class="sl-add-btn" onclick="openNewClient()" title="Nuevo cliente">＋</button>` : ''}
       </div>
       ${cl.length?cl.map(p => pi(p, isAdmin)).join(''):'<div class="sl-empty">Sin espacios autorizados</div>'}
-      ${ap.length?`<div class="sl-label">Apps</div>${ap.map(p => pi(p, isAdmin)).join('')}`:''}
       ${pr.length?`<div class="sl-label">Proveedores</div>${pr.map(p => pi(p, isAdmin)).join('')}`:''}
     </div>
 
@@ -6180,8 +6156,8 @@ function tkTaskRow(p, t){
           `).join('')}
         </div>
         <div class="tk-add-row">
-          <input id="chk-in-${t.code}" class="tk-add-field" placeholder="Añadir elemento…" onkeydown="if(event.key==='Enter')addChkItem('${p.id}','${t.code}')"/>
-          <button class="tk-add-plus" onclick="addChkItem('${p.id}','${t.code}')">+</button>
+          <input id="chk-in-${t.code}" class="tk-add-field" placeholder="Añadir elemento…" onkeydown="if(event.key==='Enter')addTaskChkItem('${p.id}','${t.code}')"/>
+          <button class="tk-add-plus" onclick="addTaskChkItem('${p.id}','${t.code}')">+</button>
         </div>
       </div>
       <!-- ARCHIVOS -->
@@ -6379,20 +6355,18 @@ function resumen(p){
   const attentionBlock = necesitaAtencionSection(p)
   const recsSection = recordatoriosSection(p)
 
-  // 2. Fila central ancho completo: Bloque de tareas (POR COMPLETAR + COMPLETADAS acordeón)
-  const tasksSection = taskTableView(p)
-
-  // 3. Fila inferior ancho completo: Biblioteca de Documentación & Recursos
+  // 2-3. Tareas (lista + panel de detalle) y biblioteca de documentos
   const docsSection = docsLibrarySection(p)
+  const tasksSection = typeof ligrowTasksView === 'function' ? ligrowTasksView(p, docsSection) : taskTableView(p)
 
   return `
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:0;align-items:stretch">
       ${attentionBlock}
       ${recsSection}
     </div>
-    <div style="display:flex;flex-direction:column;gap:14px">
+    <div style="display:flex;flex-direction:column;gap:14px;margin-top:14px">
       ${tasksSection}
-      ${docsSection}
+      ${typeof ligrowTasksView === 'function' ? '' : docsSection}
     </div>
   `
 }
@@ -8139,7 +8113,6 @@ function navProyectos(){
   const typeLabel={cliente:'Cliente',app:'App',proveedor:'Proveedor'}
   const groups=[
     {label:'Clientes', items:DATA.filter(p=>p.type==='cliente')},
-    {label:'Apps',     items:DATA.filter(p=>p.type==='app')},
     {label:'Proveedores', items:DATA.filter(p=>p.type==='proveedor')},
   ]
   return `<div class="mn">
@@ -8147,7 +8120,7 @@ function navProyectos(){
       <div class="tb-row1">
         <div style="flex:1">
           <div class="proj-title" style="font-family:'DM Sans',sans-serif;font-weight:800;font-size:19px">Todos los proyectos</div>
-          <div class="proj-sub-text">${DATA.length} proyectos · ${DATA.filter(p=>p.type==='cliente').length} clientes · ${DATA.filter(p=>p.type==='app').length} apps</div>
+          <div class="proj-sub-text">${DATA.length} proyectos · ${DATA.filter(p=>p.type==='cliente').length} clientes</div>
         </div>
         <button class="tb-action" style="background:var(--brand)">+ Nuevo proyecto</button>
       </div>
@@ -8255,6 +8228,17 @@ try{
   if(Array.isArray(savedData) && savedData.length) DATA=savedData
 }catch(e){}
 
+// Las apps (Pic Negre Hub, Ligrow Tasks) ya no forman parte del panel: se descartan también de copias guardadas.
+DATA = DATA.filter(p => p.type !== 'app')
+if(S.filter === 'apps') S.filter = 'todos'
+// Nombres de cliente en MAYÚSCULAS → «CPB Serveis Mentals» (se conservan las siglas de hasta 3 letras)
+function cleanClientName(n){
+  const s = String(n || '').trim()
+  if(!s || s !== s.toUpperCase() || s === s.toLowerCase() || !/\s/.test(s)) return s
+  return s.split(/\s+/).map(w => w.length <= 3 ? w : w.charAt(0) + w.slice(1).toLowerCase()).join(' ')
+}
+DATA.forEach(p => { if(p.type === 'cliente') p.name = cleanClientName(p.name) })
+
 // Normalización de tareas cargadas
 DATA.forEach(p=>{
   if(p.type==='cliente'){
@@ -8330,7 +8314,7 @@ try{
 }catch(e){ S.theme='light' }
 try{
   const st=JSON.parse(localStorage.getItem('ligrow_state')||'{}')
-  if(st.filter&&['todos','clientes','apps','proveedores'].includes(st.filter))S.filter=st.filter
+  if(st.filter&&['todos','clientes','proveedores'].includes(st.filter))S.filter=st.filter
   if(st.projId){const found=DATA.find(x=>x.id===st.projId && canAccessClient(x.id));if(found)S.proj=found}
   if(st.view)S.view=st.view
   if(st.navView!==undefined && S.currentUser?.role === 'admin')S.navView=st.navView
@@ -8428,6 +8412,7 @@ loadSupplierOrders().catch(()=>{})
 </script>
 <script src="/invoice-calc.js"></script>
 <script src="/invoicing.js"></script>
+<script src="/tasks-panel.js"></script>
 <script src="/assistant-tools.js"></script>
 <script src="/assistant.js"></script>
 </body>
