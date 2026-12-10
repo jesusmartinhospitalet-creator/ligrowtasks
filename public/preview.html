@@ -2632,6 +2632,7 @@ input:focus-visible,textarea:focus-visible{outline:none}
   <link rel="stylesheet" href="/invoicing.css">
   <link rel="stylesheet" href="/assistant.css">
   <link rel="stylesheet" href="/tasks-panel.css">
+  <link rel="stylesheet" href="/suppliers-view.css">
 </head>
 <body>
 <div id="app"></div>
@@ -4127,7 +4128,9 @@ function setSupplierDirectory(categories){
       fields:providerFieldsFromRecord(supplier),
       prices:Array.isArray(supplier.rates)?supplier.rates:[],
       productList:supplier.productList||'',
-      highlightNote:supplier.highlightNote||''
+      highlightNote:supplier.highlightNote||'',
+      catalogSyncedAt:supplier.catalogSyncedAt||null,
+      catalogStatus:supplier.catalogStatus||''
     }))
   }))
   if(!project.cats.some(category=>category.id===S.provCat))S.provCat=project.cats[0]?.id||null
@@ -6726,6 +6729,7 @@ function appVars(p){
 
 // ─ PROVEEDOR ────────────────────────────────────────────────────────────────
 function provContent(p){
+  if(typeof ligrowSuppliersView==='function')return ligrowSuppliersView(p)
   const cats=p.cats||[]
   if(!S.provCat)S.provCat=cats[0]?.id||null
   const cat=cats.find(category=>category.id===S.provCat)||cats[0]
@@ -8413,6 +8417,7 @@ loadSupplierOrders().catch(()=>{})
 <script src="/invoice-calc.js"></script>
 <script src="/invoicing.js"></script>
 <script src="/tasks-panel.js"></script>
+<script src="/suppliers-view.js"></script>
 <script src="/assistant-tools.js"></script>
 <script src="/assistant.js"></script>
 </body>
