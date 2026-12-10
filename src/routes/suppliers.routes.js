@@ -32,6 +32,39 @@ router.post('/:id/catalog/sync', async (req, res) => {
   }
 });
 
+router.post('/catalog/import', async (req, res) => {
+  try {
+    res.json({ product: await catalogService.importProductFromUrl(req.body && req.body.url) });
+  } catch (error) {
+    catalogFail(res, error);
+  }
+});
+
+router.post('/:id/catalog/items', async (req, res) => {
+  try {
+    res.status(201).json({ item: await catalogService.addCatalogItem(req.params.id, req.body || {}) });
+  } catch (error) {
+    catalogFail(res, error);
+  }
+});
+
+router.put('/:id/catalog/items/:itemId', async (req, res) => {
+  try {
+    res.json({ item: await catalogService.updateCatalogItem(req.params.id, req.params.itemId, req.body || {}) });
+  } catch (error) {
+    catalogFail(res, error);
+  }
+});
+
+router.delete('/:id/catalog/items/:itemId', async (req, res) => {
+  try {
+    await catalogService.deleteCatalogItem(req.params.id, req.params.itemId);
+    res.status(204).end();
+  } catch (error) {
+    catalogFail(res, error);
+  }
+});
+
 router.delete('/:id/catalog', async (req, res) => {
   try {
     await catalogService.clearCatalog(req.params.id);

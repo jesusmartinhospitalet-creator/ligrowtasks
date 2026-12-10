@@ -123,3 +123,29 @@ test('si la web no se puede abrir se guarda el motivo y no se borra lo anterior'
   assert.deepEqual(db.calls.deleted, []);
   assert.ok(db.calls.updates.some(([t, v]) => t === 'suppliers' && /tardó demasiado/.test(v.catalog_status)));
 });
+
+const PRODUCT_PAGE = `<html><head><meta property="og:image" content="/img/cinta.jpg"><meta property="og:description" content="Cinta de satén doble cara"><title>Cinta satinada 25 mm | Dortex</title></head>
+<body><h1>Cinta satinada 25 mm</h1><span class="price">desde 3,50 €</span>
+<table><tr><th>Ancho</th><td>25 mm</td></tr><tr><th>Longitud</th><td>25 m</td></tr><tr><td colspan="2">solo una celda</td></tr></table></body></html>`;
+
+test('ficha de producto: nombre, foto, precio, descripción y especificaciones', async () => {
+  const d = await catalog.importProductFromUrl('https://tienda.test/cinta', { fetcher: async (url) => ({ html: PRODUCT_PAGE, url }) });
+  assert.equal(d.name, 'Cinta satinada 25 mm');
+  assert.equal(d.image, 'https://tienda.test/img/cinta.jpg');
+  assert.equal(d.price, 3.5);
+  assert.equal(d.description, 'Cinta de satén doble cara');
+  assert.equal(d.specs, 'Ancho: 25 mm\nLongitud: 25 m');
+  await assert.rejects(() => catalog.importProductFromUrl('https://x.test/', { fetcher: async () => { throw new Error('404'); } }), /No se ha podido abrir/);
+});
+
+test('fichas manuales: valida nombre, enlace, imagen y precios', () => {
+  const f = catalog.itemFields({ name: ' Cinta  raso ', url: 'dortex.de/cinta', price_text: '3,20 €/m', dist_price_text: '2,40 €/m', specs: 'Ancho: 25 mm\n\n Largo: 20 m ', image: 'data:image/jpeg;base64,AAAA' });
+  assert.equal(f.name, 'Cinta raso');
+  assert.equal(f.url, 'https://dortex.de/cinta');
+  assert.equal(f.price, 3.2);
+  assert.equal(f.specs, 'Ancho: 25 mm\nLargo: 20 m');
+  assert.throws(() => catalog.itemFields({ name: '' }), /Falta el nombre/);
+  assert.throws(() => catalog.itemFields({ name: 'x', image: 'javascript:alert(1)' }), /imagen/);
+  assert.throws(() => catalog.itemFields({ name: 'x', url: 'javascript:alert(1)' }), /enlace/);
+  assert.deepEqual(catalog.itemFields({ price_text: '5 €' }, { partial: true }), { price_text: '5 €', price: 5 });
+});

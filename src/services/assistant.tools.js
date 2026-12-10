@@ -276,6 +276,39 @@ const defs = [
     },
     required: ['category', 'name']
   },
+  {
+    name: 'add_catalog_product',
+    risk: 'write',
+    description: 'Añade una ficha de producto al catálogo visual de un proveedor (como en una tienda online): nombre, foto, precio, precio de distribuidor, especificaciones y descripción. Úsala cuando el usuario te dé una captura, PDF, texto o enlace de un producto: lee tú los datos de lo que te envíe y pásalos aquí. Si el usuario adjunta una imagen del producto, pásala en attachment_refs y se guardará como foto. Con un enlace a la página del producto (url), la app lee la página y rellena lo que falte. No inventes datos: deja en blanco lo que no conste.',
+    properties: {
+      supplier: text('Nombre del proveedor (debe existir; si es nuevo créalo antes con create_supplier)'),
+      name: text('Nombre del producto'),
+      price: text('Precio tal como se muestra, con unidad: «3,50 € / rollo», «desde 12 €»'),
+      distributor_price: text('Precio o descuento de distribuidor del usuario, si consta: «2,60 € / rollo», «-20 %»'),
+      section: text('Familia o sección (Cintas, Rótulos…)'),
+      description: text('Descripción breve'),
+      specs: text('Especificaciones, una por línea con el formato «Ancho: 25 mm»'),
+      url: text('Enlace a la página del producto en la web del proveedor'),
+      image_url: text('Enlace directo a la foto del producto (opcional)'),
+      attachment_refs: { type: 'array', items: { type: 'string' }, description: 'Adjuntos del mensaje (adjunto_1…) cuya primera imagen se usará como foto del producto' }
+    },
+    required: ['supplier']
+  },
+  {
+    name: 'update_catalog_product',
+    risk: 'write',
+    description: 'Cambia datos de una ficha del catálogo de un proveedor (precio, precio de distribuidor, especificaciones, foto…). Solo se modifican los campos que indiques.',
+    properties: {
+      supplier: text('Nombre del proveedor'),
+      product: text('Nombre del producto (o parte)'),
+      name: text('Nuevo nombre'), price: text('Nuevo precio'), distributor_price: text('Nuevo precio de distribuidor'), section: text('Nueva sección'),
+      description: text('Nueva descripción'), specs: text('Nuevas especificaciones (una por línea «Clave: valor»)'), url: text('Nuevo enlace'),
+      image_url: text('Nueva foto (enlace)'),
+      attachment_refs: { type: 'array', items: { type: 'string' }, description: 'Adjunto cuya primera imagen será la nueva foto' }
+    },
+    required: ['supplier', 'product']
+  },
+  { name: 'delete_catalog_product', risk: 'confirm', description: 'Elimina una ficha del catálogo de un proveedor.', properties: { supplier: text('Nombre del proveedor'), product: text('Nombre del producto (o parte)') }, required: ['supplier', 'product'] },
   { name: 'create_supplier_category', risk: 'write', description: 'Crea una categoría en el catálogo de proveedores.', properties: { name: text('Nombre') }, required: ['name'] },
 
   // ---- Facturación emitida (reversibles) ---------------------------------------------------------------
