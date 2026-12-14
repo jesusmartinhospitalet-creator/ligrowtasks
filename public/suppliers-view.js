@@ -583,7 +583,7 @@ const items = [
 ].map((x,i)=>({id:i,provider:x[0],name:x[1],category:x[2],description:x[3],url:x[4],icon:x[5]}));
 const photographs = {ultima:'https://res.cloudinary.com/ultima-displays/image/upload/c_scale%2Cdpr_3.0%2Cf_auto%2Cw_450/v1/Production/Misc/DisplayBanners-Header-86475',dortex:'https://www.dortex.com/uploads/vorlagen/stick-gruen-schwarz-v20240424144413.jpg'};
 const state={q:'',cat:'Todos',supplier:'Todos',selected:null};
-function redraw(){keepScroll(()=>render())}
+function redraw(){render()}
 function currency(n){return Number(n).toLocaleString('es-ES',{style:'currency',currency:'EUR'});}
 window.lgShopFilter=function(type,value){state[type]=value;state.selected=null;redraw()};
 window.lgShopSearch=function(value){state.q=value;const pos=value.length;redraw();setTimeout(()=>{let e=document.getElementById('lg-shop-search');if(e){e.focus();e.setSelectionRange(pos,pos)}},0)};
