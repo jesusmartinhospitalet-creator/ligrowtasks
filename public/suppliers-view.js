@@ -599,7 +599,7 @@ const photographs = {ultima:'https://res.cloudinary.com/ultima-displays/image/up
 const shortcuts = [
  {id:'tarjetas',label:'Tarjetas de visita',description:'Papelería profesional',rx:/tarjeta.*(visita|presentaci)/i,img:'https://media.realisaprint.es/imagen-menu/impresion_tarjeta_visita_apaisada_personalizada_menu.webp'},
  {id:'pegatinas',label:'Pegatinas y etiquetas',description:'Adhesivos personalizados',rx:/pegatina|sticker|etiqueta.*rollo|adhesiv/i,img:'https://media.realisaprint.es/imagen-menu/impresion_vinilo_clasico_personalizado_menu.webp'},
- {id:'paneles',label:'Cartón pluma y paneles',description:'Soportes rígidos',rx:/carton|pluma|panel|forex|akilux|dibond|alupanel|kapa/i,img:'https://media.realisaprint.es/imagen-menu/impresion_kapaplatt_carton_pluma_personalizado_menu.webp'},
+ {id:'paneles',label:'Cartón pluma y paneles',description:'Soportes rígidos',rx:/carton pluma|carton alveolar|panel|forex|akilux|dibond|alupanel|kapa/i,img:'https://media.realisaprint.es/imagen-menu/impresion_kapaplatt_carton_pluma_personalizado_menu.webp'},
  {id:'flyers',label:'Flyers y folletos',description:'Impresión comercial',rx:/flyer|folleto|volante|revista|catalogo/i,img:'https://media.realisaprint.es/imagen-menu/impresion_flyer_personalizado_100g_menu.webp'},
  {id:'rollup',label:'Roll-ups y displays',description:'Ferias y eventos',rx:/roll.up|display|expositor|photocall|feria/i,img:'https://www.rotulowcost.es/idb/f377f82ecbf88e5a.jpg'},
  {id:'rotulos',label:'Rótulos y banderolas',description:'Señalización exterior',rx:/rotulo|banderola|luminos/i,img:'https://www.rotulowcost.es/idb/f6effad929a8acd1.jpg'},
