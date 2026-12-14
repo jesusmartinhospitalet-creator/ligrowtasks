@@ -197,8 +197,8 @@
     const price = priceOf(it);
     return '<div class="spv-pc' + (S.spProd === it.key ? ' sel' : '') + '" role="button" tabindex="0" onclick="spvProd(\'' + esc(it.key) + '\')" onkeydown="if(event.key===\'Enter\')spvProd(\'' + esc(it.key) + '\')">' + pimg(it) +
       '<div class="spv-pbody">' + (withSupplier && entry ? '<span class="spv-psup">' + esc(entry.p.name) + '</span>' : '') + '<b>' + hl(it.name, terms) + '</b>' +
-      (it.section && !withSupplier ? '<small>' + esc(it.section) + '</small>' : '') +
-      '<div class="spv-pprice">' + (price ? '<strong>' + esc(price) + '</strong>' : '<span class="none">Consultar precio</span>') + (it.distPriceText ? '<span class="spv-dist" title="Tu precio de distribuidor">Distribuidor ' + esc(it.distPriceText) + '</span>' : '') + '</div></div></div>';
+      (it.section ? '<small>' + esc(it.section) + '</small>' : '') +
+      '<div class="spv-pprice">' + (price ? '<strong>' + esc(price) + '</strong>' : '<span class="none">Consultar precio</span>') + (it.distPriceText ? '<span class="spv-dist" title="Tu precio de distribuidor">Distribuidor ' + esc(it.distPriceText) + '</span>' : '') + '</div><span class="spv-view-product">Ver producto →</span></div></div>';
   }
   function specTable(specs) {
     const rows = String(specs || '').split('\n').map((l) => l.trim()).filter(Boolean);
@@ -392,7 +392,7 @@
     const entries = allProviders(p);
     const terms = stems(S.spQ || '');
     const active = S.spCat || '';
-    const mode = S.spMode === 'prod' ? 'prod' : 'prov';
+    const mode = S.spMode === 'prov' ? 'prov' : 'prod';
     const catName = active ? ((p.cats || []).find((c) => c.id === active) || {}).name : '';
     const inCat = (e) => !active || e.cat.id === active;
     const prodsAll = [];
@@ -400,7 +400,7 @@
 
     let body; let count; let noun;
     if (mode === 'prod') {
-      let list = prodsAll.map((x) => ({ ...x, m: matchProduct(x.it, x.e, terms) })).filter((x) => x.m);
+      let list = prodsAll.filter((x) => !S.spSection || x.it.section === S.spSection).map((x) => ({ ...x, m: matchProduct(x.it, x.e, terms) })).filter((x) => x.m);
       if (terms.length) list.sort((a, b) => b.m.score - a.m.score);
       count = list.length; noun = ['producto', 'productos'];
       const cap = S.spShow || 60;
@@ -428,12 +428,40 @@
       '<input id="spv-q" type="search" autocomplete="off" placeholder="Buscar proveedor, producto o servicio… (p. ej. tarjetas, cintas, flyers)" value="' + esc(S.spQ || '') + '" oninput="spvQ(this.value)" onkeydown="if(event.key===\'Escape\'){spvQ(\'\');}">' +
       (S.spQ ? '<button type="button" class="spv-clear" onclick="spvQ(\'\')" aria-label="Borrar búsqueda">' + ico('x', 15) + '</button>' : '') + '</label>' + seg +
       (mode === 'prod' && CAT.ready !== false ? '<button type="button" class="spv-new" onclick="spvAddProduct()">' + ico('plus', 16) + 'Producto</button>' : '') + '</div>' +
-      chips(p, active) +
+      chips(p, active) + (mode === 'prod' ? sectionChips(prodsAll) + calculator() : '') +
       '<div class="spv-count">' + (terms.length ? count + (count === 1 ? ' resultado' : ' resultados') + ' para «' + esc(S.spQ) + '»' : count + ' ' + (count === 1 ? noun[0] : noun[1]) + (catName ? ' en ' + esc(catName) : '')) + '</div>' + body + '</div>';
 
     const side = showProd ? '<div class="spv-backdrop" onclick="spvClose()"></div><aside class="spv-panel" aria-label="Ficha del producto">' + productPanel(p, prodSel, prodEntry) + '</aside>'
       : showSup ? '<div class="spv-backdrop" onclick="spvClose()"></div><aside class="spv-panel" aria-label="Ficha del proveedor">' + panel(p, selEntry, terms) + '</aside>' : '';
     return '<div class="spv' + (side ? ' has-panel' : '') + '"><div class="spv-main-col">' + head + '</div>' + side + '</div>';
+  };
+
+
+  function sectionChips(items) {
+    const sections = [...new Set(items.map(x => x.it.section).filter(Boolean))].sort((a,b) => a.localeCompare(b, 'es'));
+    if (!sections.length) return '';
+    return '<div class="spv-section-label">Explorar por tipo de producto</div><div class="spv-sections"><button class="spv-section ' + (!S.spSection ? 'on' : '') + '" onclick="spvSection(\'\')">Todos los productos</button>' +
+      sections.map((section, index) => '<button class="spv-section ' + (S.spSection === section ? 'on' : '') + '" data-section-index="' + index + '" onclick="spvSectionFromButton(this)">' + esc(section) + '</button>').join('') + '</div>';
+  }
+  window.spvSectionFromButton = function (button) { window.spvSection(button.textContent); };
+  function calculator() {
+    return '<details class="spv-calculator"><summary>Calculadora de rentabilidad <span>Calcula tu precio de venta →</span></summary>' +
+      '<div class="spv-calcgrid"><label>Tarifa proveedor (€)<input type="number" min="0" step="0.01" value="100" data-calc="rate" oninput="spvCalculate(this)"></label>' +
+      '<label>Transporte (€)<input type="number" min="0" step="0.01" value="8" data-calc="shipping" oninput="spvCalculate(this)"></label>' +
+      '<label>Descuento profesional (%)<input type="number" min="0" max="100" step="0.1" value="20" data-calc="discount" oninput="spvCalculate(this)"></label>' +
+      '<label>Margen sobre venta (%)<input type="number" min="0" max="99.9" step="0.1" value="35" data-calc="margin" oninput="spvCalculate(this)"></label>' +
+      '<label>IVA (%)<input type="number" min="0" max="100" step="0.1" value="21" data-calc="vat" oninput="spvCalculate(this)"></label></div>' +
+      '<div class="spv-calcresults"><div>Coste real <b data-result="cost">88,00 €</b></div><div>Venta sin IVA <b data-result="sale">135,38 €</b></div><div>Beneficio bruto <b data-result="profit">47,38 €</b></div><div>Venta con IVA <b data-result="total">163,82 €</b></div></div><small>El descuento se aplica a la tarifa; el transporte se suma después. Margen calculado sobre el precio de venta sin IVA.</small></details>';
+  }
+  window.spvCalculate = function (input) {
+    const root = input.closest('.spv-calculator');
+    const field = name => root.querySelector('[data-calc="' + name + '"]');
+    const values = ['rate','shipping','discount','margin','vat'].map(n => field(n).value === '' ? NaN : Number(field(n).value));
+    const [rate, shipping, discount, margin, vat] = values;
+    const valid = values.every(Number.isFinite) && rate >= 0 && shipping >= 0 && discount >= 0 && discount <= 100 && margin >= 0 && margin < 100 && vat >= 0 && vat <= 100;
+    const cost = rate * (1 - discount / 100) + shipping, sale = cost / (1 - margin / 100);
+    const output = { cost, sale, profit: sale-cost, total: sale*(1+vat/100) };
+    Object.keys(output).forEach(k => { root.querySelector('[data-result="' + k + '"]').textContent = valid ? fmtEur(output[k]) : 'Revisa los valores'; });
   };
 
   // ── Acciones ─────────────────────────────────────────────────────────────────────────────────
@@ -447,7 +475,8 @@
     const pos = (document.getElementById('spv-pq') || {}).selectionStart;
     keepScroll(() => render()); refocus('spv-pq', pos);
   };
-  window.spvCat = function (id) { S.spCat = id || ''; keepScroll(() => render()); };
+  window.spvCat = function (id) { S.spCat = id || ''; S.spSection = ''; keepScroll(() => render()); };
+  window.spvSection = function (value) { S.spSection = value || ''; S.spShow = 0; keepScroll(() => render()); };
   window.spvSelect = function (id) { S.spSel = String(id); S.spProd = null; S.spPq = ''; S.spAll = null; S.spErr = null; keepScroll(() => render()); };
   window.spvClose = function () { S.spSel = null; S.spProd = null; keepScroll(() => render()); };
   window.spvMode = function (m) { S.spMode = m; S.spShow = 0; keepScroll(() => render()); };
