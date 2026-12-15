@@ -156,7 +156,8 @@ function cleanInvoice(id, input) {
     status,
     issue_date: input.date,
     due_date: optionalDate(input.dueDate, 'El vencimiento'),
-    paid_date: status === 'cobrada' ? optionalDate(input.paidDate, 'La fecha de cobro') || calc.todayISO() : null,
+    // Estar cobrada no demuestra qué día se cobró; conservarla vacía si no se conoce.
+    paid_date: status === 'cobrada' ? optionalDate(input.paidDate, 'La fecha de cobro') : null,
     customer_id: customerId ? text(customerId, 60) : null,
     customer,
     issuer: party(input.issuer, 'el emisor'),
@@ -433,3 +434,4 @@ function getInvoicingService() {
 }
 
 module.exports = { MIGRATION, createInvoicingService, getInvoicingService, InvoicingError, cleanInvoice, cleanSettings, cleanCustomer, STATUSES };
+

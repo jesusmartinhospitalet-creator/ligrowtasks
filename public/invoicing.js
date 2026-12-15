@@ -1037,6 +1037,8 @@
         if (!customer) throw new Error('Selecciona el cliente de facturación; si no existe, créalo en Datos de clientes.');
         if (f.subtotal === '' || f.vatRate === '') throw new Error('Para importar una factura emitida indica la base y el tipo de IVA.');
         const inv = buildInvoice({ customerObj: customer, projectId: project, number: f.number, date: f.date, includesVat: false, vatRate: Number(f.vatRate), irpfRate: 0, lines: [{ description: f.product, quantity: 1, total: Number(f.subtotal), vatRate: Number(f.vatRate) }], status: f.payment === 'paid' ? 'cobrada' : 'emitida' });
+        // Confirmar que está cobrada no implica que el cobro se realizara hoy.
+        inv.paidDate = '';
         if (Math.abs(inv.total - Number(f.total)) > 0.01 || (f.vat !== '' && Math.abs(inv.vatTotal - Number(f.vat)) > 0.01)) throw new Error('Los importes no cuadran. Revisa base e IVA; para varios tipos o retenciones usa Nueva factura.');
         if (!await ops.addInvoice(inv)) throw new Error(INV.error || 'No se ha podido guardar la factura.');
         try { await uploadFileData(inv.id, { name: file.name, kind: 'factura', data }); }

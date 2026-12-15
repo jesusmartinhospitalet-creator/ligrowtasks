@@ -73,7 +73,13 @@ test('una factura emitida conserva su número y adjunto y comprueba que los impo
   Object.assign(t.fields, valid, { direction:'sale', issuer:'Ligrow', customerId:'billing-eva', payment:'paid' });
   await t.ctx.LigrowInvoicing.ui.intakeSave();
   assert.equal(state.invoices.length, 1); assert.equal(state.invoices[0].number, '1852891');
-  assert.equal(state.invoices[0].status, 'cobrada'); assert.equal(state.invoices[0].total, 30.98);
+  assert.equal(state.invoices[0].status, 'cobrada'); assert.equal(state.invoices[0].total, 30.98); assert.equal(state.invoices[0].paidDate, '');
   assert.ok(t.requests.some(x => /\/files\//.test(x.url) && x.opts.method === 'PUT'));
   assert.equal(t.requests.filter(x => x.url === '/api/suppliers/orders' && x.opts.method === 'POST').length, 0);
+});
+
+test('una factura cobrada sin fecha conocida no inventa la fecha de hoy en el servidor', () => {
+  const { cleanInvoice } = require('../src/services/invoicing.service');
+  const row = cleanInvoice('inv_1', { number:'1', date:'2026-10-23', status:'cobrada', paidDate:'', customer:{ name:'Cliente' }, issuer:{ companyName:'Ligrow' }, lines:[{ description:'Producto', quantity:1, unitPrice:100, net:100, vat:21, vatRate:21 }], vatRate:21, irpfRate:0 });
+  assert.equal(row.paid_date, null);
 });
