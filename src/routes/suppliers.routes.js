@@ -1,8 +1,12 @@
 const express = require('express');
 const supplierService = require('../services/supplier.service');
 const catalogService = require('../services/catalog.service');
+const { requireAdmin } = require('../middleware/session-auth.middleware');
 
 const router = express.Router();
+
+// Los pedidos incluyen facturas y adjuntos financieros, igual que la sección de facturación.
+router.use('/orders', requireAdmin);
 
 router.get('/', async (req, res, next) => {
   try {
@@ -159,3 +163,4 @@ router.delete('/orders/:id', async (req, res, next) => {
 });
 
 module.exports = router;
+

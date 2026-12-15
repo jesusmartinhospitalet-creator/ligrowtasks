@@ -14,7 +14,7 @@ function fakeSupabase(opts = {}) {
       if (opts.missing) return err('42P01', 'relation "public.' + table + '" does not exist');
       if (opts.denied) return err('42501', 'new row violates row-level security policy for table "' + table + '"');
       const rows = tables[table];
-      const match = (r) => st.filters.every(([c, v]) => r[c] === v);
+      const match = (r) => st.filters.every(([c, v, op]) => op === 'neq' ? r[c] !== v : r[c] === v);
       if (st.op === 'select') {
         let out = rows.filter(match);
         for (const [c, asc] of st.order.slice().reverse()) out = out.slice().sort((a, b) => (asc ? 1 : -1) * String(a[c]).localeCompare(String(b[c]), undefined, { numeric: true }));
@@ -46,6 +46,7 @@ function fakeSupabase(opts = {}) {
     const b = {
       select(cols, o) { if (o && o.head) st.head = true; return b; },
       eq(c, v) { st.filters.push([c, v]); return b; },
+      neq(c, v) { st.filters.push([c, v, 'neq']); return b; },
       order(c, o) { st.order.push([c, !(o && o.ascending === false)]); return b; },
       maybeSingle() { st.maybe = true; return b; },
       single() { st.single = true; return b; },
@@ -58,10 +59,10 @@ function fakeSupabase(opts = {}) {
   return { from: builder, tables, log };
 }
 
-const issuer = { companyName: 'Jesús Amadeo Martín González', taxId: '46470752B', taxIdLabel: 'DNI', address: 'Avinguda Saloria 32', postalCode: '25700', city: "La Seu d'Urgell" };
-const customer = { id: 'cus_1', name: 'La3Cultural Digital Studio, S.L.', taxId: 'B67377028', address: 'C/València 220, ppal 2', postalCode: '08011', city: 'Barcelona' };
-const line104 = { description: 'Gestió, Publicació i Monitorització de Diferents Xarxes Socials i Continguts per a La3Cultural.', quantity: 1, unitPrice: 950, vatRate: 21, net: 950, vat: 199.5, total: 1149.5 };
-const invoice = (extra = {}) => ({ number: '104', status: 'emitida', date: '2026-03-23', customer, customerId: 'cus_1', issuer, lines: [line104], vatRate: 21, irpfRate: 15, paymentMethod: 'Transferencia bancaria', iban: 'ES53 0182 3050 0002 0200 1810', bankName: 'BBVA', ...extra });
+const issuer = { companyName: 'Nombre de ejemplo', taxId: '00000000T', taxIdLabel: 'DNI', address: 'Calle Ejemplo 1', postalCode: '25700', city: "Ciudad Ejemplo" };
+const customer = { id: 'cus_1', name: 'Cliente de ejemplo, S.L.', taxId: 'B00000000', address: 'Calle Ejemplo 2', postalCode: '08011', city: 'Barcelona' };
+const line104 = { description: 'Gestió, Publicació i Monitorització de Diferents Xarxes Socials i Continguts per a Cliente Ejemplo.', quantity: 1, unitPrice: 950, vatRate: 21, net: 950, vat: 199.5, total: 1149.5 };
+const invoice = (extra = {}) => ({ number: '104', status: 'emitida', date: '2026-03-23', customer, customerId: 'cus_1', issuer, lines: [line104], vatRate: 21, irpfRate: 15, paymentMethod: 'Transferencia bancaria', iban: 'ES00 0000 0000 0000 0000 0000', bankName: 'BBVA', ...extra });
 
 test('la factura 104 de la plantilla: 950 + 199,50 − 142,50 = 1007', async () => {
   const sb = fakeSupabase();
@@ -86,14 +87,14 @@ test('ida y vuelta de ajustes, clientes y facturas', async () => {
   const svc = createInvoicingService(fakeSupabase());
   assert.equal((await svc.getAll()).storage, 'supabase');
   assert.equal((await svc.getAll()).settings.invoiceLanguage, 'ca');
-  await svc.saveSettings({ companyName: 'Jesús', taxId: '46470752B', taxIdLabel: 'DNI', bankName: 'BBVA', iban: 'ES53 0182 3050 0002 0200 1810', series: '', startNumber: 106, defaultIrpfRate: 15, paymentDays: 30, invoiceLanguage: 'ca' });
+  await svc.saveSettings({ companyName: 'Jesús', taxId: '00000000T', taxIdLabel: 'DNI', bankName: 'BBVA', iban: 'ES00 0000 0000 0000 0000 0000', series: '', startNumber: 106, defaultIrpfRate: 15, paymentDays: 30, invoiceLanguage: 'ca' });
   await svc.saveCustomer('cus_1', customer);
   await svc.saveInvoice('inv_104', invoice());
   const all = await svc.getAll();
   assert.equal(all.settings.startNumber, 106);
   assert.equal(all.settings.defaultIrpfRate, 15);
   assert.equal(all.settings.taxIdLabel, 'DNI');
-  assert.equal(all.customers[0].taxId, 'B67377028');
+  assert.equal(all.customers[0].taxId, 'B00000000');
   assert.equal(all.invoices[0].number, '104');
   assert.equal(all.invoices[0].customer.name, customer.name);
   assert.equal(all.invoices[0].dueDate, '');
@@ -239,4 +240,15 @@ test('el cliente de Ligrow (projectId) de la factura y del cliente de facturaci�
   const all = await svc.getAll();
   assert.equal(all.customers[0].projectId, 'cpb');
   assert.equal(all.invoices[0].projectId, 'cpb');
+});
+
+
+test('el contenedor de archivos subidos no aparece en facturas ni se puede eliminar desde facturación', async () => {
+  const sb = fakeSupabase();
+  sb.tables.invoices.push({id:'ligrow_document_vault_v1',number:'__LIGROW_DOCUMENT_VAULT__',status:'borrador',issue_date:'2000-01-01'});
+  sb.tables.invoice_files.push({id:'arc_m_0123456789012345678901234567890123456789',invoice_id:'ligrow_document_vault_v1'});
+  const svc = createInvoicingService(sb);
+  const all = await svc.getAll(); assert.equal(all.invoices.length,0); assert.equal(all.files.length,0);
+  await assert.rejects(svc.deleteInvoice('ligrow_document_vault_v1'),/reservado/);
+  await assert.rejects(svc.deleteFile('arc_m_0123456789012345678901234567890123456789'),/reservado/);
 });
