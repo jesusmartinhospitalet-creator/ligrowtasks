@@ -37,6 +37,7 @@ test('repetir el mismo archivo no duplica ni borra su cliente',async()=>{
 });
 test('distingue el emisor propio por NIF o nombre, sin inventar emisor ausente',()=>{
   assert.equal(classify({issuer:'Jesús',issuerTaxId:'Y123'},own),'emitida');
+  assert.equal(classify({issuer:'Persona',issuerTaxId:'ESB12345678'},{taxId:'B12345678'}),'emitida');
   assert.equal(classify({issuer:'Ligrow Marketing Agency'},own),'emitida');
   assert.equal(classify({issuer:'Imprenta',issuerTaxId:'X123'},own),'pagada');
   assert.equal(classify({},own),'sin_identificar');

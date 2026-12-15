@@ -11,7 +11,8 @@ const text = (value, limit = 1000) => typeof value === 'string' ? value.trim().s
 const amount = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
 
 function classify(analysis, settings) {
-  const issuer = norm(analysis.issuer), issuerTax = norm(analysis.issuerTaxId), ownTax = norm(settings && settings.taxId);
+  const taxId = v => norm(v).replace(/^es(?=[a-z0-9]{8,})/, '');
+  const issuer = norm(analysis.issuer), issuerTax = taxId(analysis.issuerTaxId), ownTax = taxId(settings && settings.taxId);
   const ownName = norm(settings && settings.companyName);
   if (issuerTax && ownTax) return issuerTax === ownTax ? 'emitida' : 'pagada';
   if (!issuer) return 'sin_identificar';
