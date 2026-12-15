@@ -303,7 +303,15 @@ async function createOrder(input) {
     try {
       ({ data, error } = await supabase.from('supplier_orders').upsert(row, { onConflict: 'id' }).select().single());
       if (error && isMissingDeliveryColumn(error)) {
-        ({ data, error } = await supabase.from('supplier_orders').upsert(withoutDeliveryStatus(row), { onConflict: 'id' }).select().single());
+        // Nunca quitar silenciosamente el cliente ni la imagen seleccionada al importar una factura.
+        const retry = withoutDeliveryStatus(row);
+        if (row.client_id) retry.client_id = row.client_id;
+        if (row.product_url || row.preview_image) {
+          retry.product_url = row.product_url;
+          retry.preview_image = row.preview_image;
+          retry.product_title = row.product_title;
+        }
+        ({ data, error } = await supabase.from('supplier_orders').upsert(retry, { onConflict: 'id' }).select().single());
       }
     } catch (e) {
       error = e;
@@ -416,3 +424,4 @@ module.exports = {
   updateOrder,
   removeOrder
 };
+

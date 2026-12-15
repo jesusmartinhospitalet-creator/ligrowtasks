@@ -616,6 +616,23 @@ const shortcuts = [
 ];
 const normalize = x => String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 const quickMatch = (item, shortcut) => shortcut.rx.test(normalize(item.name+' '+item.section));
+// Sugerencias visibles para que el usuario confirme la fotografía; nunca se asigna automáticamente.
+window.lgInvoiceSuggestions = (supplier, product) => {
+  const source = normalize(supplier).replace(/[^a-z0-9]/g, '');
+  const tokens = normalize(product).split(/[^a-z0-9]+/).filter(w => w.length >= 4).map(w => w.replace(/s$/, ''));
+  if (!source || !tokens.length) return [];
+  return items.filter(it => {
+    const name = normalize((providers[it.provider] || {}).name).replace(/[^a-z0-9]/g, '');
+    return name && (source.includes(name) || name.includes(source));
+  }).map(it => {
+    const title = normalize(it.name);
+    const score = tokens.filter(w => title.includes(w)).length;
+    const slug = it.url.split('?')[0].split('/').pop();
+    const key = (it.provider === 'realisaprint' ? 'r:' : it.provider === 'rotulowcost' ? 'w:' : '') + slug;
+    return { name: it.name, url: it.url, image: it.image || productPhotos[key] || '', score };
+  }).filter(it => it.image && it.score >= Math.min(2, tokens.length)).sort((a,b) => b.score-a.score).slice(0,4);
+};
+
 const state={q:'',cat:'Todos',supplier:'Todos',section:'Todas',quick:'',selected:null,limit:24};
 function redraw(){render()}
 function currency(n){return Number(n).toLocaleString('es-ES',{style:'currency',currency:'EUR'});}
@@ -633,3 +650,4 @@ function detail(it){const p=providers[it.provider];return '<div class="lg-overla
 function shop(){const cats=['Todos',...new Set(items.map(i=>i.category))];const q=state.q.toLocaleLowerCase('es');const found=items.filter(i=>(state.cat==='Todos'||i.category===state.cat)&&(state.supplier==='Todos'||i.provider===state.supplier)&&(state.section==='Todas'||i.section===state.section)&&(!state.quick||quickMatch(i,shortcuts.find(x=>x.id===state.quick)))&&normalize([i.name,i.section,i.category,i.description,providers[i.provider].name].join(' ')).includes(normalize(q)));if(!state.quick&&!state.q){const rank=i=>{const n=shortcuts.findIndex(x=>quickMatch(i,x));return n<0?999:n};found.sort((a,b)=>rank(a)-rank(b)||a.name.localeCompare(b.name,'es'))};const sectionOptions=[...new Set(items.filter(i=>(state.cat==='Todos'||i.category===state.cat)&&(state.supplier==='Todos'||i.provider===state.supplier)).map(i=>i.section))].sort((a,b)=>a.localeCompare(b,'es'));const catBtns=cats.map(c=>'<button class="lg-chip '+(state.cat===c?'active':'')+'" onclick="lgShopFilter(\'cat\',\''+h(c)+'\')">'+h(c)+'</button>').join('');const supBtns=['Todos',...Object.keys(providers)].map(k=>'<button class="lg-supplier '+(state.supplier===k?'active':'')+'" onclick="lgShopFilter(\'supplier\',\''+k+'\')">'+(k==='Todos'?'Todos los proveedores':h(providers[k].name))+'</button>').join('');return '<div class="lg-shop"><div class="lg-top"><div><span class="lg-eyebrow">LIGROW / CENTRAL DE COMPRAS</span><h2>Tu catálogo, en un solo lugar<span>.</span></h2><p>Encuentra productos, explora proveedores y calcula tu margen.</p></div><button class="lg-directory" onclick="lgShopSuppliers()">Ver mis proveedores ↗</button></div><div class="lg-catalog-bar"><label class="lg-search"><span>⌕</span><input id="lg-shop-search" type="search" placeholder="Buscar productos, proveedores o servicios…" value="'+h(state.q)+'" oninput="lgShopSearch(this.value)"></label></div><div class="lg-section-heading lg-quick-title"><div><span class="lg-eyebrow">ENCUENTRA LO QUE BUSCAS</span><h3>Explora por producto</h3></div><button class="lg-quick-all" onclick="lgShopQuick(\'\')">Ver todo ↗</button></div><div class="lg-quick-grid">'+shortcuts.map(x=>'<button class="lg-quick '+(state.quick===x.id?'active':'')+'" onclick="lgShopQuick(\''+x.id+'\')"><span class="lg-quick-image"><img src="'+h(x.img)+'" alt="" loading="lazy"></span><span class="lg-quick-info"><b>'+h(x.label)+'</b><small>'+h(x.description)+'</small></span><span class="lg-quick-arrow">↗</span></button>').join('')+'</div><div class="lg-section-heading"><div><span class="lg-eyebrow">EXPLORAR POR PROVEEDOR</span><h3>Trabaja con tus marcas</h3></div><span>8 PROVEEDORES</span></div><div class="lg-suppliers">'+supBtns+'</div><label class="lg-subfilter">Subcategoría <select onchange="lgShopFilter(&#39;section&#39;,this.value)"><option value="Todas">Todas las subcategorías</option>'+sectionOptions.map(section=>'<option value="'+h(section)+'" '+(state.section===section?'selected':'')+'>'+h(section)+'</option>').join('')+'</select></label><div class="lg-section-heading products"><div><span class="lg-eyebrow">CATÁLOGO SELECCIONADO</span><h3>Productos y soluciones</h3></div><span>'+found.length+' RESULTADOS</span></div><div class="lg-grid">'+(found.length?found.slice(0,state.limit).map(product).join(''):'<p class="lg-empty">No encontramos productos con esos filtros. Prueba otra búsqueda.</p>')+'</div>'+(found.length>state.limit?'<button class="lg-more" onclick="lgShopMore()">Mostrar más · '+Math.min(24,found.length-state.limit)+' de '+(found.length-state.limit)+' restantes</button>':'')+'<p class="lg-disclaimer">Índices públicos consultados en diciembre de 2026. Las familias reúnen variantes. Las fotos identificadas proceden de los proveedores; algunas imágenes ilustran una gama. El catálogo no se actualiza automáticamente.</p>'+calc()+(state.selected!==null&&items[state.selected]?detail(items[state.selected]):'')+'</div>'}
 window.ligrowSuppliersView=function(p){if(S.spMode==='prov')return original(p);return shop()};
 })();
+

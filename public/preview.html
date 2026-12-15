@@ -8232,6 +8232,17 @@ try{
   if(Array.isArray(savedData) && savedData.length) DATA=savedData
 }catch(e){}
 
+// Incorporación inicial solicitada para este espacio. Se reconoce un cliente existente para evitar duplicados.
+try {
+  const key = 'ligrow_seed_eva_soulcare_v1';
+  if (!localStorage.getItem(key)) {
+    const exists = DATA.some(p => p.type === 'cliente' && /eva/i.test(p.name || '') && /soulcare/i.test(p.name || ''));
+    if (!exists) DATA.push({ id:'eva_marquez_soulcare', type:'cliente', color:'#9D627F', initials:'EM', name:'Eva Márquez Soulcare', sub:'Marketing y comunicación', responsable:'Jesús', proyectosCount:1, semaforo:'verde', description:'', recordatorios:[], tasks:[] });
+    localStorage.setItem('ligrow_data', JSON.stringify(DATA));
+    localStorage.setItem(key, '1');
+  }
+} catch (e) { /* El cliente se conservará en memoria durante esta sesión. */ }
+
 // Las apps (Pic Negre Hub, Ligrow Tasks) ya no forman parte del panel: se descartan también de copias guardadas.
 DATA = DATA.filter(p => p.type !== 'app')
 if(S.filter === 'apps') S.filter = 'todos'
@@ -8422,3 +8433,4 @@ loadSupplierOrders().catch(()=>{})
 <script src="/assistant.js"></script>
 </body>
 </html>
+
