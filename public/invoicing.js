@@ -544,9 +544,11 @@
       ? '<div class="inv-table"><div class="inv-row inv-head-row"><div>Nº</div><div>Fecha</div><div>Cliente</div><div>Concepto</div><div class="r">Base</div><div class="r">IVA</div><div class="r">Total</div><div class="c">Estado</div><div class="r">Acciones</div></div>' +
         rows.map((i) => '<div class="inv-row" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')"><div class="inv-num-c">' + esc(i.number) + '</div><div>' + fmtDate(i.date) + '</div><div class="inv-cust">' + esc(i.customer.name) + '<small>' + esc(i.customer.taxId) + '</small>' + (i.projectId ? clientChip(i.projectId) : '') + '</div><div class="inv-desc">' + esc(i.lines.map((l) => l.description).join(' · ')) + '</div><div class="r">' + eur(i.subtotal) + '</div><div class="r">' + eur(i.vatTotal) + '</div><div class="r inv-total">' + eur(i.total) + '</div><div class="c">' + statusPill(i.status) + '</div><div class="r inv-acts" onclick="event.stopPropagation()"><button class="ord-btn" onclick="LigrowInvoicing.ui.view(\'' + i.id + '\')">' + ico(ICO.eye) + 'Ver</button><button class="ord-btn ord-kebab" title="Imprimir / guardar PDF" onclick="LigrowInvoicing.print(\'' + i.id + '\')">' + ico(ICO.print) + '</button></div></div>').join('') + '</div>'
       : '<div class="pedidos-empty"><div class="pedidos-empty-ico">' + ico(ICO.file, 30) + '</div><div class="pedidos-empty-title">' + (INV.invoices.length ? 'No hay facturas con esos filtros' : 'Todavía no hay facturas') + '</div><div class="pedidos-empty-desc">' + (INV.invoices.length ? 'Prueba con otra búsqueda o quita el filtro.' : 'Crea la primera o pídeselo al asistente: «crea una factura de hoy de 100 tarjetas, total 30 €».') + '</div><button class="pedidos-btn-primary" onclick="LigrowInvoicing.ui.edit()">' + ico(ICO.plus) + 'Nueva factura</button></div>';
-    return kpis() +
+    const archived = (!st || st === 'emitida') ? archiveRows('emitida', S.facSearch, selClient) : '';
+    return (INV.invoices.length ? kpis() : '') +
       '<div class="pedidos-toolbar"><div class="ped-search">' + ico(ICO.search) + '<input id="inv-search-in" type="text" placeholder="Buscar por número, cliente o concepto…" value="' + esc(S.facSearch || '') + '" oninput="LigrowInvoicing.ui.search(this)" autocomplete="off"></div>' +
-      selBox('Cliente', clientFilterOptions(INV.invoices, selClient), 'S.facClient=this.value;render()') + '<label class="ped-sel"><b>Estado:</b><select onchange="S.facStatus=this.value;render()"><option value="">Todos</option>' + STATUSES.map((s) => '<option value="' + s + '"' + (st === s ? ' selected' : '') + '>' + STATUS_LABEL[s] + '</option>').join('') + '</select>' + ico(ICO.chev, 16).replace('class="oi"', 'class="oi chev"') + '</label></div>' + body;
+      selBox('Cliente', clientFilterOptions([...INV.invoices, ...ARCHIVE.documents.filter(d => d.type === 'emitida').map(d => ({ projectId:d.clientId }))], selClient), 'S.facClient=this.value;render()') +
+      (INV.invoices.length ? '<label class="ped-sel"><b>Estado:</b><select onchange="S.facStatus=this.value;render()"><option value="">Todos</option>' + STATUSES.map((x) => '<option value="' + x + '"' + (st === x ? ' selected' : '') + '>' + STATUS_LABEL[x] + '</option>').join('') + '</select>' + ico(ICO.chev,16).replace('class="oi"', 'class="oi chev"') + '</label>' : '') + '</div>' + archived + (rows.length || !archived ? body : '');
   }
 
 
@@ -687,22 +689,24 @@
   function byClientTab() {
     const live = INV.invoices.filter((i) => i.status === 'emitida' || i.status === 'cobrada');
     const orders = ordersOf();
+    const documents = ARCHIVE.documents;
     const known = new Set(clients().map((c) => c.id));
     const card = (c) => {
       const inv = live.filter((i) => (c ? i.projectId === c.id : !known.has(i.projectId)));
       const ord = orders.filter((o) => (c ? o.clientId === c.id : !known.has(o.clientId)));
+      const docs = documents.filter((d) => (c ? d.clientId === c.id : !known.has(d.clientId)));
       const billed = sumOf(inv, 'total');
       const base = sumOf(inv, 'subtotal');
       const paid = sumOf(inv.filter((i) => i.status === 'cobrada'), 'total');
       const pend = r2(billed - paid);
       const spent = r2(ord.reduce((n, o) => n + (Number(o.totalAmount) || 0), 0));
-      const none = !inv.length && !ord.length;
+      const none = !inv.length && !ord.length && !docs.length;
       const id = c ? c.id : '__none';
       return '<div class="inv-cc' + (none ? ' empty' : '') + '"><div class="inv-cc-h">' + (c ? clientChip(c.id) : '<span class="inv-cl none">Sin cliente asignado</span>') + '</div>' +
         (none ? '<div class="inv-cc-e">' + (c ? 'Todavía sin facturas ni compras.' : 'Todo está asignado. 🎉') + '</div>' :
           '<div class="inv-cc-g"><div><small>Facturado</small><b>' + money(billed) + '</b><em>' + inv.length + (inv.length === 1 ? ' factura' : ' facturas') + '</em></div><div><small>Cobrado</small><b class="g">' + money(paid) + '</b></div><div><small>Pendiente</small><b' + (pend > 0 ? ' class="a"' : '') + '>' + money(pend) + '</b></div><div><small>Compras de material</small><b>' + money(spent) + '</b><em>' + ord.length + (ord.length === 1 ? ' pedido' : ' pedidos') + '</em></div></div>' +
-          (inv.length && ord.length ? '<div class="inv-cc-m">Margen aprox.: <b>' + money(r2(base - spent)) + '</b> <small>(base facturada − compras)</small></div>' : '')) +
-        '<div class="inv-cc-a">' + (inv.length ? '<button class="ord-btn" onclick="LigrowInvoicing.ui.goInvoices(\'' + id + '\')">' + ico(ICO.file) + 'Facturas</button>' : '') + (ord.length ? '<button class="ord-btn" onclick="LigrowInvoicing.ui.goOrders(\'' + id + '\')">' + ico(ICO.coins) + 'Compras</button>' : '') + '</div></div>';
+          (docs.length ? '<div class="inv-cc-m">Facturas subidas: <b>' + docs.length + '</b></div>' : '') + (inv.length && ord.length ? '<div class="inv-cc-m">Margen aprox.: <b>' + money(r2(base - spent)) + '</b> <small>(base facturada − compras)</small></div>' : '')) +
+        '<div class="inv-cc-a">' + (inv.length ? '<button class="ord-btn" onclick="LigrowInvoicing.ui.goInvoices(\'' + id + '\')">' + ico(ICO.file) + 'Facturas</button>' : '') + (ord.length ? '<button class="ord-btn" onclick="LigrowInvoicing.ui.goOrders(\'' + id + '\')">' + ico(ICO.coins) + 'Compras</button>' : '') + (docs.some(d => d.type === 'emitida') ? '<button class="ord-btn" onclick="LigrowInvoicing.ui.goArchived(\'' + id + '\',\'emitida\')">Emitidas subidas</button>' : '') + (docs.some(d => d.type !== 'emitida') ? '<button class="ord-btn" onclick="LigrowInvoicing.ui.goArchived(\'' + id + '\',\'pagada\')">Recibidas subidas</button>' : '') + '</div></div>';
     };
     const withData = clients().map((c) => ({ c, v: sumOf(live.filter((i) => i.projectId === c.id), 'total') + 1e-6 * orders.filter((o) => o.clientId === c.id).length })).sort((a, b) => b.v - a.v).map((x) => x.c);
     // Clientes de facturación con facturas sin cliente de Ligrow: se asignan de una vez
@@ -776,12 +780,13 @@
 
   function nav() {
     if (!INV.loaded && isAdmin()) load();
+    if (!ARCHIVE.loaded && !ARCHIVE.loading && isAdmin()) loadArchive();
     if (!isAdmin()) return '<div class="mn"><div class="ct"><p style="color:var(--text-3)">No tienes acceso a la facturación.</p></div></div>';
     const tab = S.facTab || 'facturas';
     return '<div class="mn"><div class="tb"><div class="tb-row1"><div style="flex:1"><div class="proj-title-row"><h1 class="proj-title">Facturas</h1><span class="type-pill">Facturación</span></div><div class="proj-sub-text">Emite, archiva y descarga tus facturas · ' + syncBadge() + '</div></div>' +
       '<div class="tb-actions-group"><button type="button" class="tb-btn-sec" onclick="LigrowInvoicing.ui.uploadForAI()" title="Sube y revisa una factura emitida o recibida">' + ico(ICO.upload) + 'Subir factura</button><button type="button" class="tb-btn-pri" onclick="LigrowInvoicing.ui.edit()">' + ico(ICO.plus) + 'Nueva factura</button></div></div>' +
-      '<div class="tb-tabs-bar"><div class="tabs">' + tabBtn('facturas', 'Emitidas', INV.invoices.length) + tabBtn('recibidas', 'Recibidas', ordersOf().filter(o => o.invoiceNumber).length) + tabBtn('archivo', 'Archivo', INV.invoices.filter((i) => i.status === 'cobrada').length) + tabBtn('porcliente', 'Por cliente') + tabBtn('clientes', 'Datos de clientes', INV.customers.length) + tabBtn('ajustes', 'Ajustes') + '</div></div></div>' +
-      '<div class="ct"><div class="pedidos-layout">' + storageBanner() + (tab === 'recibidas' ? receivedTab() : tab === 'clientes' ? customersTab() : tab === 'ajustes' ? settingsTab() : tab === 'archivo' ? archiveTab() : tab === 'porcliente' ? byClientTab() : listTab()) + '</div></div></div>';
+      '<div class="tb-tabs-bar"><div class="tabs">' + tabBtn('facturas', 'Emitidas', INV.invoices.length + ARCHIVE.documents.filter(d => d.type === 'emitida').length) + tabBtn('recibidas', 'Recibidas', ordersOf().filter(o => o.invoiceNumber).length + ARCHIVE.documents.filter(d => d.type !== 'emitida').length) + tabBtn('archivo', 'Archivo', INV.invoices.filter((i) => i.status === 'cobrada').length) + tabBtn('porcliente', 'Por cliente') + tabBtn('clientes', 'Datos de clientes', INV.customers.length) + tabBtn('ajustes', 'Ajustes') + '</div></div></div>' +
+      '<div class="ct"><div class="pedidos-layout">' + storageBanner() + dropZone() + (tab === 'recibidas' ? receivedTab() : tab === 'clientes' ? customersTab() : tab === 'ajustes' ? settingsTab() : tab === 'archivo' ? archiveTab() : tab === 'porcliente' ? byClientTab() : listTab()) + '</div></div></div>';
   }
 
   // ── Vista previa ──────────────────────────────────────────────────────────────────────────────────
@@ -974,96 +979,88 @@
     return save().then((ok) => { if (!ok && INV.error) alert('No se ha guardado en Supabase: ' + INV.error); return ok; });
   }
 
-  // Registro revisable de documentos de compras y ventas.
-  let intakeFile = null, intakeData = '', intakeBusy = false, intakeSuggestions = [], intakeChoice = null;
-  const intakeField = (label, key, value, attrs) => '<label class="modal-field"><span class="modal-lbl">' + esc(label) + '</span><input class="modal-in" data-intake="' + key + '" value="' + esc(value == null ? '' : value) + '" ' + (attrs || '') + '></label>';
-  function intakeOpen(file, analysis, notice) {
-    const a = analysis || {};
-    const amount = v => typeof v === 'number' && Number.isFinite(v) ? v : '';
-    const own = norm(INV.settings.companyName);
-    const suggested = own && norm(a.issuer).includes(own) ? 'sale' : own && norm(a.customer).includes(own) ? 'purchase' : '';
-    const projectOptions = clients().map(c => '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>').join('');
-    const customers = INV.customers.map(c => '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>').join('');
-    openOverlay('<div class="inv-bar"><div><div class="inv-bar-t">Revisar factura</div><div class="inv-bar-s">' + esc(file.name) + ' · Comprueba los datos antes de guardar</div></div><button class="inv-x" onclick="LigrowInvoicing.ui.close()" aria-label="Cerrar">×</button></div>' +
-      '<div class="inv-scroll inv-form" id="intake-form">' +
-      '<p class="intake-note">' + esc(notice || 'Datos sugeridos a partir del documento. El tipo y el estado de pago deben confirmarse.') + (a.payment === 'paid' || a.payment === 'pending' ? '<br><b>Sugerencia de pago:</b> ' + esc(a.payment === 'paid' ? 'pagada / cobrada' : 'pendiente') + (a.paymentEvidence ? ' · ' + esc(a.paymentEvidence) : '') : '') + '</p>' +
-      '<div class="inv-grid"><label class="modal-field"><span class="modal-lbl">Tipo de factura *</span><select class="modal-in" data-intake="direction" onchange="LigrowInvoicing.ui.intakeDirection()"><option value="">Selecciona…</option><option value="purchase"' + (suggested === 'purchase' ? ' selected' : '') + '>Recibida · compra a proveedor</option><option value="sale"' + (suggested === 'sale' ? ' selected' : '') + '>Emitida · venta a cliente</option></select></label>' +
-      '<label class="modal-field"><span class="modal-lbl">Estado del pago *</span><select class="modal-in" data-intake="payment"><option value="">Selecciona…</option><option value="paid">Pagada / cobrada</option><option value="pending">Pendiente</option></select></label>' +
-      intakeField('Número de factura *', 'number', a.number) + intakeField('Fecha *', 'date', a.date, 'type="date"') + intakeField('Emisor / proveedor *', 'issuer', a.issuer) + intakeField('Destinatario de la factura', 'recipient', a.customer) + intakeField('Producto o concepto *', 'product', a.product) + intakeField('Base imponible (€)', 'subtotal', amount(a.subtotal), 'type="number" min="0" step="0.01"') + intakeField('IVA (€)', 'vat', amount(a.vat), 'type="number" min="0" step="0.01"') + intakeField('Tipo de IVA (%)', 'vatRate', amount(a.vatRate), 'type="number" min="0" max="100" step="0.01"') + intakeField('Total con IVA (€) *', 'total', amount(a.total), 'type="number" min="0" step="0.01"') +
-      '<label class="modal-field"><span class="modal-lbl">¿Es para un cliente de Ligrow? *</span><select class="modal-in" data-intake="assignment"><option value="">Selecciona…</option><option value="no">No · para Ligrow / sin asignar</option><option value="yes">Sí · asignar a un cliente</option></select></label>' +
-      '<label class="modal-field"><span class="modal-lbl">Cliente de Ligrow</span><select class="modal-in" data-intake="project"><option value="">Selecciona…</option>' + projectOptions + '</select></label>' +
-      '<label class="modal-field" id="intake-customer"' + (suggested === 'sale' ? '' : ' hidden') + '><span class="modal-lbl">Cliente de facturación (para facturas emitidas) *</span><select class="modal-in" data-intake="customerId"><option value="">Selecciona…</option>' + customers + '</select></label></div>' +
-      '<p class="intake-note">El documento se guardará adjunto. Puedes buscar una imagen y confirmar cuál corresponde al producto.</p><button class="ord-btn" type="button" onclick="LigrowInvoicing.ui.findIntakeImages()">Buscar imagen en el catálogo</button><div id="intake-images"></div>' +
-      '<div class="inv-actions"><button class="modal-cancel" onclick="LigrowInvoicing.ui.close()">Cancelar</button><button class="modal-ok" id="intake-save" onclick="LigrowInvoicing.ui.intakeSave()">Guardar factura</button></div></div>', true);
+  // Las facturas subidas son documentos de archivo, separados de las facturas creadas en Ligrow.
+  const ARCHIVE = { documents: [], loaded: false, loading: false, busy: false, message: '', error: '' };
+  async function loadArchive(force) {
+    if (ARCHIVE.loading || (ARCHIVE.loaded && !force)) return;
+    ARCHIVE.loading = true;
+    const r = await call('GET', '/documents');
+    ARCHIVE.loading = false; ARCHIVE.loaded = true;
+    if (r.ok) { ARCHIVE.documents = Array.isArray(r.data.documents) ? r.data.documents : []; ARCHIVE.error = ''; }
+    else ARCHIVE.error = r.message;
+    if (S.navView === 'facturas' && !overlay) render();
+  }
+  function archiveMatches(type, query, selectedClient) {
+    const q = norm(query), client = selectedClient || '';
+    return ARCHIVE.documents.filter(d => (type === 'emitida' ? d.type === 'emitida' : d.type !== 'emitida') &&
+      (!client || (client === '__none' ? !d.clientId : d.clientId === client)) &&
+      (!q || norm([d.issuer,d.customer,d.number,d.product,d.summary,d.transcription,clientName(d.clientId)].join(' ')).includes(q)));
+  }
+  function archiveRows(type, query, selectedClient) {
+    const docs = archiveMatches(type, query, selectedClient);
+    if (!docs.length) return '';
+    return '<div class="archive-docs"><div class="archive-docs-title">Facturas subidas <span>' + docs.length + '</span></div><div class="intake-list">' + docs.map(d => {
+      const opts = clients().map(c => '<option value="' + esc(c.id) + '"' + (d.clientId === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('');
+      const id = encodeURIComponent(d.id);
+      const date = d.date ? fmtDate(d.date) : 'Fecha no detectada';
+      const total = typeof d.total === 'number' && Number.isFinite(d.total) ? eur(d.total) : 'Importe no detectado';
+      const badge = d.type === 'emitida' ? 'Emitida por Ligrow' : d.type === 'pagada' ? 'Pagada' : 'Emisor sin identificar';
+      return '<article class="archive-document"><div class="archive-document-head"><div><span class="archive-document-tag">' + esc(badge) + '</span><h3>' + esc(d.issuer || 'Emisor no identificado') + '</h3><span>' + esc(date) + (d.number ? ' · Factura ' + esc(d.number) : '') + '</span></div><strong>' + esc(total) + '</strong></div>' +
+        '<div class="archive-document-body"><b>' + esc(d.product || 'Factura') + '</b>' + (d.summary ? '<p>' + esc(d.summary) + '</p>' : '') +
+        '<div class="archive-document-amounts">' + (typeof d.subtotal === 'number' ? '<span>Base ' + esc(eur(d.subtotal)) + '</span>' : '') + (typeof d.vat === 'number' ? '<span>IVA ' + esc(eur(d.vat)) + '</span>' : '') + (d.customer ? '<span>Destinatario: ' + esc(d.customer) + '</span>' : '') + '</div>' +
+        (d.transcription ? '<details><summary>Ver transcripción completa</summary><pre>' + esc(d.transcription) + '</pre></details>' : '<p class="archive-muted">No se ha podido transcribir todo el contenido.</p>') + '</div>' +
+        '<div class="archive-document-actions"><label>Cliente <select class="modal-in" onchange="LigrowInvoicing.ui.archiveAssign(\'' + id + '\',this)"><option value="">Sin asignar</option>' + opts + '</select></label><a class="ord-btn" href="' + API + '/documents/' + id + '/file" target="_blank" rel="noopener">Ver factura original ↗</a></div></article>';
+    }).join('') + '</div></div>';
+  }
+  function dropZone() {
+    return '<div class="archive-drop' + (ARCHIVE.busy ? ' is-busy' : '') + '" role="button" tabindex="0" onclick="LigrowInvoicing.ui.uploadForAI()" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();LigrowInvoicing.ui.uploadForAI()}" ondragover="event.preventDefault();this.classList.add(\'is-over\')" ondragleave="this.classList.remove(\'is-over\')" ondrop="LigrowInvoicing.ui.dropInvoice(event)">' +
+      '<span class="archive-drop-icon">' + ico(ICO.upload,24) + '</span><span><b>' + (ARCHIVE.busy ? 'Leyendo y guardando la factura…' : 'Arrastra aquí tu factura') + '</b><small>' + (ARCHIVE.busy ? 'Un momento, estamos preparando el resumen.' : 'o haz clic para seleccionarla · PDF, JPG, PNG o WebP') + '</small></span></div>' +
+      (ARCHIVE.error ? '<div class="inv-banner err" role="alert">' + esc(ARCHIVE.error) + '</div>' : '') + (ARCHIVE.message ? '<div class="archive-success" role="status">' + esc(ARCHIVE.message) + '</div>' : '');
   }
   async function beginIntake(file) {
-    try { checkUpload(file); } catch (e) { alert(e.message); return; }
-    intakeFile = file; intakeSuggestions = []; intakeChoice = null;
-    intakeData = await readDataUrl(file);
-    openOverlay('<div class="inv-bar"><div class="inv-bar-t">Leyendo la factura…</div><button class="inv-x" onclick="LigrowInvoicing.ui.close()">×</button></div><div class="inv-scroll inv-form"><p>Extrayendo los datos para que puedas revisarlos.</p></div>');
-    const r = await call('POST', '/analyze', { data: intakeData });
-    if (!overlay || intakeFile !== file) return;
-    intakeOpen(file, r.ok && r.data.analysis || {}, r.ok ? '' : (r.message + ' Completa los datos manualmente.'));
-    if (r.ok && r.data.analysis && r.data.analysis.issuer && r.data.analysis.product) ui.findIntakeImages();
-  }
-  const intakeRead = () => { const result = {}; document.querySelectorAll('#intake-form [data-intake]').forEach(e => result[e.dataset.intake] = e.value.trim()); return result; };
-  async function intakeSave() {
-    if (intakeBusy) return;
-    const f = intakeRead(), file = intakeFile, data = intakeData;
-    if (!file || !data || !f.direction || !f.payment || !f.assignment || !f.number || !validDate(f.date) || !f.issuer || !f.product || f.total === '' || !Number.isFinite(Number(f.total)) || Number(f.total) < 0) return alert('Completa el tipo, estado de pago, asignación, número, fecha, emisor, concepto y total.');
-    if (f.assignment === 'yes' && !clients().some(c => c.id === f.project)) return alert('Selecciona el cliente de Ligrow.');
-    const project = f.assignment === 'yes' ? f.project : '';
-    intakeBusy = true;
-    const button = document.getElementById('intake-save'); if (button) button.disabled = true;
+    if (ARCHIVE.busy) return;
+    try { checkUpload(file); }
+    catch (e) { ARCHIVE.error = e.message; render(); return; }
+    ARCHIVE.busy = true; ARCHIVE.error = ''; ARCHIVE.message = ''; render();
     try {
-      if (f.direction === 'purchase') {
-        const health = await fetch('/api/health', { credentials: 'same-origin', cache: 'no-store' });
-        const info = await health.json().catch(() => ({}));
-        if (!health.ok || !info.supabaseConfigured) throw new Error('El almacenamiento no está disponible. No se guardará la factura temporalmente.');
-        const check = await fetch('/api/suppliers/orders', { credentials: 'same-origin', cache: 'no-store' });
-        if (!check.ok) throw new Error('No se pudieron comprobar las facturas existentes.');
-        const existing = (await check.json()).orders || [];
-        if (existing.some(o => norm(o.invoiceNumber) === norm(f.number) && norm(o.supplierName) === norm(f.issuer))) throw new Error('Ya existe una factura de este proveedor con ese número.');
-        const order = { supplierName: f.issuer, concept: f.product, orderDate: f.date, totalAmount: Number(f.total), status: f.payment === 'paid' ? 'Pagado' : 'Recibido', clientId: project, invoiceNumber: f.number, productTitle: f.product, productUrl: intakeChoice ? intakeChoice.url : '', previewImage: intakeChoice ? intakeChoice.image : '', notes: ['Destinatario: ' + f.recipient, f.subtotal !== '' ? 'Base: ' + f.subtotal + ' €' : '', f.vat !== '' ? 'IVA: ' + f.vat + ' €' : ''].filter(Boolean).join(' · '), files: [{ id: uid('f_'), name: file.name, type: file.type, size: file.size, data, createdAt: new Date().toISOString() }] };
-        const res = await fetch('/api/suppliers/orders', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(order) });
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok || !body.order) throw new Error(body.message || body.error || 'No se ha podido guardar la compra.');
-        if (project && body.order.clientId !== project) throw new Error('La factura se ha guardado, pero el servidor no ha confirmado el cliente. Revisa las migraciones antes de reintentar.');
-        if (typeof loadSupplierOrders === 'function') await loadSupplierOrders();
-        S.facTab = 'recibidas'; closeOverlay(); render();
-      } else {
-        if (INV.storage !== 'supabase') throw new Error('El almacenamiento de facturas no está disponible; no se guardará temporalmente.');
-        const customer = INV.customers.find(c => c.id === f.customerId);
-        if (!customer) throw new Error('Selecciona el cliente de facturación; si no existe, créalo en Datos de clientes.');
-        if (f.subtotal === '' || f.vatRate === '') throw new Error('Para importar una factura emitida indica la base y el tipo de IVA.');
-        const inv = buildInvoice({ customerObj: customer, projectId: project, number: f.number, date: f.date, includesVat: false, vatRate: Number(f.vatRate), irpfRate: 0, lines: [{ description: f.product, quantity: 1, total: Number(f.subtotal), vatRate: Number(f.vatRate) }], status: f.payment === 'paid' ? 'cobrada' : 'emitida' });
-        // Confirmar que está cobrada no implica que el cobro se realizara hoy.
-        inv.paidDate = '';
-        if (Math.abs(inv.total - Number(f.total)) > 0.01 || (f.vat !== '' && Math.abs(inv.vatTotal - Number(f.vat)) > 0.01)) throw new Error('Los importes no cuadran. Revisa base e IVA; para varios tipos o retenciones usa Nueva factura.');
-        if (!await ops.addInvoice(inv)) throw new Error(INV.error || 'No se ha podido guardar la factura.');
-        try { await uploadFileData(inv.id, { name: file.name, kind: 'factura', data }); }
-        catch (e) { closeOverlay(); render(); throw new Error('La factura se guardó, pero el archivo no se adjuntó: ' + e.message + '. Ábrela y adjúntalo desde Archivos.'); }
-        S.facTab = 'facturas'; closeOverlay(); render(); viewModal(inv.id);
-      }
-    } catch (e) { alert(e.message || 'No se ha podido guardar.'); }
-    finally { intakeBusy = false; if (button) button.disabled = false; }
+      const data = await readDataUrl(file);
+      const analysis = await call('POST', '/analyze', { data });
+      if (!analysis.ok) throw new Error(analysis.message || 'No se ha podido leer la factura.');
+      const saved = await call('POST', '/documents', { name:file.name, data, analysis:analysis.data.analysis });
+      if (!saved.ok || !saved.data.document) throw new Error(saved.message || 'No se ha podido guardar la factura.');
+      const d = saved.data.document;
+      ARCHIVE.documents = [d, ...ARCHIVE.documents.filter(x => x.id !== d.id)]; ARCHIVE.loaded = true;
+      S.facTab = d.type === 'emitida' ? 'facturas' : 'recibidas';
+      ARCHIVE.message = saved.data.duplicate ? 'Esta factura ya estaba guardada. Puedes asociarla a un cliente.' : 'Factura leída y guardada. Puedes asociarla a un cliente en su ficha.';
+    } catch (e) { ARCHIVE.error = (e && e.message) || 'No se ha podido leer la factura. Inténtalo otra vez.'; }
+    finally { ARCHIVE.busy = false; render(); }
   }
+  async function archiveAssign(id, select) {
+    id = decodeURIComponent(id);
+    const doc = ARCHIVE.documents.find(d => d.id === id); if (!doc) return;
+    const previous = doc.clientId || '', next = select.value;
+    select.disabled = true;
+    const r = await call('PUT', '/documents/' + encodeURIComponent(id) + '/client', { clientId:next });
+    select.disabled = false;
+    if (!r.ok) { select.value = previous; ARCHIVE.error = r.message || 'No se ha podido asignar el cliente.'; render(); return; }
+    Object.assign(doc, r.data.document); ARCHIVE.error = ''; ARCHIVE.message = 'Cliente actualizado.'; render();
+  }
+
   function receivedTab() {
     const all = ordersOf().filter(o => o.invoiceNumber);
     const q = norm(S.facReceivedSearch), client = S.facReceivedClient || '', status = S.facReceivedStatus || '';
     const rows = all.filter(o => (!client || (client === '__none' ? !o.clientId : o.clientId === client)) && (!status || (status === 'paid' ? o.status === 'Pagado' : o.status !== 'Pagado')) && (!q || norm([o.supplierName,o.invoiceNumber,o.concept,clientName(o.clientId)].join(' ')).includes(q)));
-    const paid = all.filter(o => o.status === 'Pagado').reduce((n,o) => n + (Number(o.totalAmount)||0), 0);
-    const pending = all.filter(o => o.status !== 'Pagado').reduce((n,o) => n + (Number(o.totalAmount)||0), 0);
     const opts = clients().map(c => '<option value="' + esc(c.id) + '"' + (client === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('');
-    return '<div class="intake-stats"><div><small>Facturas recibidas</small><b>' + all.length + '</b></div><div><small>Pagado</small><b>' + eur(paid) + '</b></div><div><small>Pendiente de pago</small><b>' + eur(pending) + '</b></div></div>' +
-      '<div class="pedidos-toolbar"><div class="ped-search">' + ico(ICO.search) + '<input id="received-search" value="' + esc(S.facReceivedSearch || '') + '" placeholder="Buscar proveedor, número o producto…" oninput="LigrowInvoicing.ui.receivedSearch(this)"></div>' +
+    const archived = status === 'pending' ? '' : archiveRows('pagada', S.facReceivedSearch, client);
+    const previous = rows.length ? '<div class="intake-list">' + rows.map(o => '<article class="intake-card">' + (/^https:\/\//i.test(o.previewImage || '') ? '<img class="intake-thumb" src="' + esc(o.previewImage) + '" alt="Imagen representativa del producto">' : '') + '<div class="intake-card-main"><small>' + esc(o.supplierName) + ' · ' + esc(fmtDate(o.orderDate)) + '</small><h3>' + esc(o.concept) + '</h3><span>Factura ' + esc(o.invoiceNumber) + ' · ' + esc(clientName(o.clientId) || 'Sin cliente asignado') + '</span></div><div><strong>' + eur(o.totalAmount) + '</strong><span class="intake-state">' + (o.status === 'Pagado' ? 'Pagada' : 'Pendiente de pago') + '</span><button class="ord-btn" onclick="LigrowInvoicing.ui.receivedView(\'' + encodeURIComponent(o.id) + '\')">Ver documentos</button></div></article>').join('') + '</div>' : '';
+    return '<div class="pedidos-toolbar"><div class="ped-search">' + ico(ICO.search) + '<input id="received-search" value="' + esc(S.facReceivedSearch || '') + '" placeholder="Buscar proveedor, número o producto…" oninput="LigrowInvoicing.ui.receivedSearch(this)"></div>' +
       selBox('Cliente', '<option value="">Todos</option><option value="__none"' + (client === '__none' ? ' selected' : '') + '>Sin asignar</option>' + opts, 'S.facReceivedClient=this.value;render()') +
-      selBox('Pago', '<option value="">Todos</option><option value="paid"' + (status === 'paid' ? ' selected' : '') + '>Pagadas</option><option value="pending"' + (status === 'pending' ? ' selected' : '') + '>Pendientes</option>', 'S.facReceivedStatus=this.value;render()') + '</div>' +
-      (rows.length ? '<div class="intake-list">' + rows.map(o => '<article class="intake-card">' + (/^https:\/\//i.test(o.previewImage || '') ? '<img class="intake-thumb" src="' + esc(o.previewImage) + '" alt="Imagen representativa del producto">' : '') + '<div class="intake-card-main"><small>' + esc(o.supplierName) + ' · ' + esc(fmtDate(o.orderDate)) + '</small><h3>' + esc(o.concept) + '</h3><span>Factura ' + esc(o.invoiceNumber) + ' · ' + esc(clientName(o.clientId) || 'Sin cliente asignado') + '</span></div><div><strong>' + eur(o.totalAmount) + '</strong><span class="intake-state">' + (o.status === 'Pagado' ? 'Pagada' : 'Pendiente de pago') + '</span><button class="ord-btn" onclick="LigrowInvoicing.ui.receivedView(\'' + encodeURIComponent(o.id) + '\')">Ver documentos</button></div></article>').join('') + '</div>' : '<div class="pedidos-empty"><div class="pedidos-empty-title">No hay facturas recibidas con estos filtros</div><div class="pedidos-empty-desc">Sube una factura de proveedor para revisarla y asignarla a un cliente.</div></div>');
+      (all.length ? selBox('Pago', '<option value="">Todos</option><option value="paid"' + (status === 'paid' ? ' selected' : '') + '>Pagadas</option><option value="pending"' + (status === 'pending' ? ' selected' : '') + '>Pendientes</option>', 'S.facReceivedStatus=this.value;render()') : '') + '</div>' + archived + previous +
+      (!archived && !previous ? '<div class="pedidos-empty"><div class="pedidos-empty-title">No hay facturas con estos filtros</div><div class="pedidos-empty-desc">Arrastra una factura para guardarla automáticamente.</div></div>' : '');
   }
 
   const ui = {
-    tab(t) { S.facTab = t; render(); if ((t === 'recibidas' || t === 'porcliente') && typeof loadSupplierOrders === 'function') loadSupplierOrders(); },
+    tab(t) { S.facTab = t; ARCHIVE.message = ''; render(); if ((t === 'recibidas' || t === 'porcliente') && typeof loadSupplierOrders === 'function') loadSupplierOrders(); },
     search(el) { S.facSearch = el.value; const pos = el.selectionStart; render(); const n = document.getElementById('inv-search-in'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* */ } } },
     arcStatus(v) { S.facArcStatus = v; S.facArcYear = ''; S.facArcQuarter = ''; render(); },
     arcYear(v) { S.facArcYear = v; S.facArcQuarter = ''; render(); },
@@ -1088,6 +1085,7 @@
       saveUI();
       render();
     },
+    goArchived(id, type) { if (type === 'emitida') { S.facClient = id; S.facSearch = ''; S.facStatus = ''; S.facTab = 'facturas'; } else { S.facReceivedClient = id; S.facReceivedSearch = ''; S.facReceivedStatus = ''; S.facTab = 'recibidas'; } render(); },
     goInvoices(id) { S.facClient = id; S.facTab = 'facturas'; S.facStatus = ''; S.facSearch = ''; render(); },
     goOrders(id) {
       if (typeof selectProj !== 'function') return;
@@ -1096,20 +1094,13 @@
       if (typeof setView === 'function') setView('pedidos');
     },
     uploadForAI() {
+      if (ARCHIVE.busy) return;
       const input = document.createElement('input'); input.type = 'file'; input.accept = 'application/pdf,image/jpeg,image/png,image/webp';
-      input.onchange = () => { if (input.files && input.files[0]) beginIntake(input.files[0]).catch(e => alert(e.message)); };
+      input.onchange = () => { if (input.files && input.files[0]) beginIntake(input.files[0]); };
       input.click();
     },
-    intakeDirection() { const e = document.querySelector('#intake-customer'); if (e) e.hidden = document.querySelector('[data-intake="direction"]').value !== 'sale'; },
-    intakeSave,
-    findIntakeImages() {
-      const f = intakeRead(), box = document.getElementById('intake-images');
-      intakeSuggestions = typeof window.lgInvoiceSuggestions === 'function' ? window.lgInvoiceSuggestions(f.issuer, f.product) : [];
-      intakeChoice = null;
-      if (!intakeSuggestions.length) { box.innerHTML = '<p class="intake-note">No hay una coincidencia con fotografía en el catálogo. Puedes añadirla después desde el pedido.</p>'; return; }
-      box.innerHTML = '<p class="intake-note">Selecciona solo si la imagen corresponde al producto. Puede representar la gama y no la personalización exacta.</p><div class="intake-suggestions">' + intakeSuggestions.map((x, i) => '<button class="intake-suggestion" type="button" onclick="LigrowInvoicing.ui.chooseIntakeImage(' + i + ',this)"><img src="' + esc(x.image) + '" alt=""><span>' + esc(x.name) + '</span></button>').join('') + '</div>';
-    },
-    chooseIntakeImage(index, el) { intakeChoice = intakeSuggestions[index] || null; document.querySelectorAll('.intake-suggestion').forEach(e => e.classList.remove('intake-selected')); if (intakeChoice) el.classList.add('intake-selected'); },
+    dropInvoice(event) { event.preventDefault(); event.currentTarget.classList.remove('is-over'); const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0]; if (file) beginIntake(file); },
+    archiveAssign,
     receivedSearch(el) { S.facReceivedSearch = el.value; const pos = el.selectionStart; render(); const n = document.getElementById('received-search'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } },
     receivedView(id) { const o = ordersOf().find(x => x.id === decodeURIComponent(id)); if (!o) return; if (o.files && o.files.length && typeof openOrderGallery === 'function') openOrderGallery(o.id, 0); else alert('Esta factura no tiene documentos adjuntos.'); },
     attach: attachFile,

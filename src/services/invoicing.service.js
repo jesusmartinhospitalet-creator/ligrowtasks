@@ -19,6 +19,9 @@ class InvoicingError extends Error {
 }
 
 const STATUSES = ['borrador', 'emitida', 'cobrada', 'anulada'];
+// Contenedor técnico del archivo documental: no es una factura y no entra en listados ni estadísticas.
+const DOCUMENT_VAULT = 'ligrow_document_vault_v1';
+const isArchiveFile = id => /^arc_[mf]_[a-f0-9]{40}$/.test(String(id || ''));
 const LANGUAGES = ['ca', 'es'];
 const ID_RE = /^[A-Za-z0-9_-]{1,60}$/;
 
@@ -267,7 +270,7 @@ function supabaseStore(client) {
       const [s, c, i] = await Promise.all([
         client.from('invoice_settings').select('*').eq('id', 'default').maybeSingle(),
         client.from('invoice_customers').select('*').order('name', { ascending: true }),
-        client.from('invoices').select('*').order('issue_date', { ascending: false }).order('number', { ascending: false })
+        client.from('invoices').select('*').neq('id', DOCUMENT_VAULT).order('issue_date', { ascending: false }).order('number', { ascending: false })
       ]);
       return { settings: must(s), customers: must(c) || [], invoices: must(i) || [] };
     },
@@ -298,7 +301,7 @@ function supabaseStore(client) {
     async deleteInvoice(id) { must(await client.from('invoices').delete().eq('id', id)); },
     // Archivos: si la tabla invoice_files aún no existe, el resto de la facturación sigue funcionando.
     async files() {
-      const r = await client.from('invoice_files').select('id, invoice_id, kind, name, mime, size, created_at').order('created_at', { ascending: true });
+      const r = await client.from('invoice_files').select('id, invoice_id, kind, name, mime, size, created_at').neq('invoice_id', DOCUMENT_VAULT).order('created_at', { ascending: true });
       if (r.error) {
         const e = mapSupabaseError(r.error);
         if (e && e.code === 'storage_not_ready') return { rows: [], ready: false };
@@ -388,18 +391,19 @@ function createInvoicingService(client) {
       return {
         storage: store.kind,
         filesReady: files.ready,
-        files: files.rows.map(fileFromRow),
+        files: files.rows.filter(r => r.invoice_id !== DOCUMENT_VAULT).map(fileFromRow),
         settings: settingsFromRow(settings),
         customers: customers.map(customerFromRow).sort((a, b) => a.name.localeCompare(b.name)),
-        invoices: (store.kind === 'memory' ? sorted(invoices) : invoices).map(invoiceFromRow)
+        invoices: (store.kind === 'memory' ? sorted(invoices) : invoices).filter(r => r.id !== DOCUMENT_VAULT).map(invoiceFromRow)
       };
     },
     async saveSettings(input) { return settingsFromRow(await store.saveSettings(cleanSettings(input))); },
     async saveCustomer(id, input) { return customerFromRow(await store.saveCustomer(cleanCustomer(id, input))); },
     async deleteCustomer(id) { await store.deleteCustomer(checkId(id)); },
-    async saveInvoice(id, input) { return invoiceFromRow(await store.saveInvoice(cleanInvoice(id, input))); },
-    async deleteInvoice(id) { await store.deleteInvoice(checkId(id)); },
+    async saveInvoice(id, input) { if (id === DOCUMENT_VAULT) throw new InvoicingError(403, 'reserved', 'Documento reservado.'); return invoiceFromRow(await store.saveInvoice(cleanInvoice(id, input))); },
+    async deleteInvoice(id) { if (id === DOCUMENT_VAULT) throw new InvoicingError(403, 'reserved', 'Documento reservado.'); await store.deleteInvoice(checkId(id)); },
     async saveFile(invoiceId, id, input) {
+      if (invoiceId === DOCUMENT_VAULT || isArchiveFile(id)) throw new InvoicingError(403, 'reserved', 'Documento reservado.');
       const row = cleanFile(invoiceId, id, input);
       if ((await store.countFiles(invoiceId)) >= MAX_FILES_PER_INVOICE) {
         const known = await store.getFile(id);
@@ -408,11 +412,12 @@ function createInvoicingService(client) {
       return fileFromRow(await store.saveFile(row));
     },
     async getFile(id) {
+      if (isArchiveFile(id)) throw new InvoicingError(403, 'reserved', 'Documento reservado.');
       const row = await store.getFile(checkId(id));
       if (!row) throw new InvoicingError(404, 'not_found', 'No se encuentra el archivo.');
       return { id: row.id, name: row.name, mime: row.mime, data: row.data };
     },
-    async deleteFile(id) { await store.deleteFile(checkId(id)); },
+    async deleteFile(id) { if (isArchiveFile(id)) throw new InvoicingError(403, 'reserved', 'Documento reservado.'); await store.deleteFile(checkId(id)); },
     /** Comprueba cada tabla y dice qué falta (para mostrarlo en pantalla en lugar de un error genérico). */
     async diagnose() {
       let tables;
